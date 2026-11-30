@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.1.0"
+	Library.Version = "1.2.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -20452,6 +20452,30 @@ return function(ctx)
 		return api
 	end
 
+	-- The SDK takes the provider name as it appears in JNKIE's preset generator, so
+	-- the string is passed through untouched. Duplicates keep the first entry: the
+	-- caller may be layering its own list over a shared default.
+	local function normalizeProviders(list)
+		if type(list) ~= "table" then
+			return nil
+		end
+		local out, seen = {}, {}
+		for _, entry in ipairs(list) do
+			local name, label = nil, nil
+			if type(entry) == "string" then
+				name = entry
+			elseif type(entry) == "table" then
+				name = entry.Name
+				label = entry.Label
+			end
+			if type(name) == "string" and name ~= "" and not seen[name] then
+				seen[name] = true
+				table.insert(out, { Name = name, Label = type(label) == "string" and label ~= "" and label or name })
+			end
+		end
+		return #out > 0 and out or nil
+	end
+
 	local KeySystem = {}
 	KeySystem.__index = KeySystem
 	ctx.KeySystem = KeySystem
@@ -20465,6 +20489,8 @@ return function(ctx)
 			SubmitText = options.SubmitText or "Continue",
 			CancelText = options.CancelText or "Cancel",
 			GetKeyText = options.GetKeyText or "Get Key",
+			GetKeyTitle = options.GetKeyTitle or "Get Key",
+			GetKeySubtitle = options.GetKeySubtitle or "Choose where to get your free key.",
 			Icon = options.Icon,
 			Folder = options.Folder or "ORVYNT",
 			Remember = options.Remember ~= false,
@@ -20480,6 +20506,7 @@ return function(ctx)
 			Service = options.Service,
 			Identifier = options.Identifier,
 			Provider = options.Provider,
+			Providers = normalizeProviders(options.Providers),
 			ScriptId = options.ScriptId,
 			GetKeyUrl = options.GetKeyUrl,
 			Validate = options.Validate,
@@ -20632,11 +20659,12 @@ return function(ctx)
 		return false, describeError(result.error), nil, result.error
 	end
 
-	function KeySystem:_requestLink()
+	function KeySystem:_requestLink(providerOverride)
 		if type(self.GetKeyUrl) == "string" and self.GetKeyUrl ~= "" then
 			return self.GetKeyUrl
 		end
-		if self.Service == nil or self.Identifier == nil or self.Provider == nil then
+		local provider = providerOverride ~= nil and providerOverride or self.Provider
+		if self.Service == nil or self.Identifier == nil or provider == nil then
 			return nil, "No key link is configured."
 		end
 		local sdk, sdkError = loadSdk()
@@ -20645,7 +20673,7 @@ return function(ctx)
 		end
 		sdk.service = self.Service
 		sdk.identifier = self.Identifier
-		sdk.provider = self.Provider
+		sdk.provider = provider
 		local ok, link, err = pcall(sdk.get_key_link)
 		if not ok then
 			return nil, "Could not request a key link. Try again."
@@ -20676,8 +20704,18 @@ return function(ctx)
 
 	function KeySystem:_setBusy(value)
 		self._busy = value == true
-		for _, button in ipairs({ self._submit, self._cancel, self._getKey }) do
-			if button then
+		local buttons = { self._submit, self._cancel, self._getKey }
+		if type(self._providerRows) == "table" then
+			for _, button in ipairs(self._providerRows) do
+				table.insert(buttons, button)
+			end
+		end
+		local back = self._providersBack
+		if back then
+			table.insert(buttons, back)
+		end
+		for _, button in ipairs(buttons) do
+			if button and button.SetEnabled then
 				button.SetEnabled(not self._busy)
 			end
 		end
@@ -21178,14 +21216,27 @@ return function(ctx)
 				Parent = row,
 			}
 		)
-		local hasLink = (type(self.GetKeyUrl) == "string" and self.GetKeyUrl ~= "")
-			or (self.Service ~= nil and self.Identifier ~= nil and self.Provider ~= nil)
+		local hasGetKeyUrl = type(self.GetKeyUrl) == "string" and self.GetKeyUrl ~= ""
+		local hasLink = hasGetKeyUrl
+			or (self.Service ~= nil and self.Identifier ~= nil and (self.Provider ~= nil or self.Providers ~= nil))
+		-- Two or more providers means a real choice, so the button opens the picker.
+		-- One provider is not a choice: it takes the place Provider would have had.
+		-- GetKeyUrl outranks both and skips the picker entirely.
+		local useProviders = not hasGetKeyUrl and type(self.Providers) == "table" and #self.Providers >= 2
+		local soleProvider = nil
+		if type(self.Providers) == "table" and #self.Providers == 1 then
+			soleProvider = self.Providers[1].Name
+		end
 		if hasLink then
 			self._getKey = makeButton(row, {
 				Text = self.GetKeyText,
 				LayoutOrder = 1,
 				Callback = function()
-					self:_getKeyLink()
+					if useProviders then
+						self._showPage("providers", true)
+						return
+					end
+					self:_getKeyLink(soleProvider)
 				end,
 			})
 		end
@@ -21205,6 +21256,125 @@ return function(ctx)
 			end,
 		})
 		local settingsPage = nil
+		local providersPage = nil
+		if useProviders then
+			providersPage = create(
+				"CanvasGroup",
+				{
+					Size = UDim2.new(1, 0, 0, 0),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					BackgroundTransparency = 1,
+					BorderSizePixel = 0,
+					Visible = false,
+					GroupTransparency = 1,
+					Parent = pageHost,
+				}
+			)
+			addPadding(providersPage, Space.Hairline, Space.Hairline, Space.Hairline, Space.Hairline)
+			create(
+				"UIListLayout",
+				{
+					FillDirection = Enum.FillDirection.Vertical,
+					SortOrder = Enum.SortOrder.LayoutOrder,
+					Padding = UDim.new(0, Space.Cozy),
+					Parent = providersPage,
+				}
+			)
+			createLabel({
+				Size = UDim2.new(1, 0, 0, 0),
+				AutomaticSize = Enum.AutomaticSize.Y,
+				Text = self.GetKeySubtitle,
+				TextSize = Type.Body,
+				FontFace = Fonts.Regular,
+				TextColor3 = Theme.Muted,
+				TextWrapped = true,
+				TextTruncate = Enum.TextTruncate.None,
+				TextYAlignment = Enum.TextYAlignment.Top,
+				LayoutOrder = 1,
+				Parent = providersPage,
+			})
+			-- Same row as the settings toggle: the row is the button, a Surface fill with a
+			-- stroke, the label on the left and a chevron on the right.
+			self._providerRows = {}
+			for index, provider in ipairs(self.Providers) do
+				local providerRow = create(
+					"TextButton",
+					{
+						Name = "Provider_" .. provider.Name,
+						Size = UDim2.new(1, 0, 0, 0),
+						AutomaticSize = Enum.AutomaticSize.Y,
+						BackgroundColor3 = Theme.Surface,
+						BorderSizePixel = 0,
+						Text = "",
+						AutoButtonColor = false,
+						LayoutOrder = index + 1,
+						Parent = providersPage,
+					}
+				)
+				addCorner(providerRow, UDim.new(0, Radius.Small))
+				local providerStroke = addStroke(providerRow, Theme.Stroke)
+				addPadding(providerRow, Space.Cozy, Space.Cozy, Space.Cozy, Space.Cozy)
+				createLabel({
+					Size = UDim2.new(1, -20, 0, 0),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					Text = provider.Label,
+					TextSize = Type.Body,
+					FontFace = Fonts.Medium,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextWrapped = true,
+					TextTruncate = Enum.TextTruncate.None,
+					TextYAlignment = Enum.TextYAlignment.Top,
+					Parent = providerRow,
+				})
+				local chevron = create(
+					"ImageLabel",
+					{
+						AnchorPoint = Vector2.new(1, 0.5),
+						Position = UDim2.new(1, 0, 0.5, 0),
+						Size = UDim2.fromOffset(14, 14),
+						BackgroundTransparency = 1,
+						ImageColor3 = Theme.Muted,
+						ScaleType = Enum.ScaleType.Fit,
+						Parent = providerRow,
+					}
+				)
+				setIcon(chevron, "chevron-right")
+				providerRow.MouseEnter:Connect(function()
+					tween(providerStroke, { Color = Theme.StrokeHover }, Motion.Fast)
+				end)
+				providerRow.MouseLeave:Connect(function()
+					tween(providerStroke, { Color = Theme.Stroke }, Motion.Calm)
+				end)
+				providerRow.MouseButton1Click:Connect(function()
+					if self._busy or self._resolved then
+						return
+					end
+					self._showPage("key", true)
+					self:_getKeyLink(provider.Name)
+				end)
+				-- Kept as a minimal button so _setBusy can grey the rows while a link is in
+				-- flight without the row losing its layout.
+				local rowApi = { Instance = providerRow }
+				local enabled = true
+				function rowApi.SetEnabled(value)
+					enabled = value == true
+					tween(providerRow, { BackgroundTransparency = enabled and 0 or 0.5 }, Motion.Fast)
+					tween(chevron, { ImageTransparency = enabled and 0 or 0.5 }, Motion.Fast)
+					tween(providerStroke, { Transparency = enabled and 0 or 0.5 }, Motion.Fast)
+				end
+				table.insert(self._providerRows, rowApi)
+			end
+			-- The header button comes back from settings, and a caller who turned
+			-- AutoResume off has no header button at all, so the picker needs its own way
+			-- back rather than depending on one.
+			self._providersBack = makeButton(providersPage, {
+				Text = "Back",
+				LayoutOrder = #self.Providers + 2,
+				Callback = function()
+					self._showPage("key", true)
+				end,
+			})
+		end
 		if pageButton then
 			settingsPage = create(
 				"CanvasGroup",
@@ -21391,7 +21561,7 @@ return function(ctx)
 				self:SaveSettings({ SkipWhenValid = self.SkipWhenValid and "1" or "0" })
 			end)
 		end
-		local pages = { key = keyPage, settings = settingsPage }
+		local pages = { key = keyPage, settings = settingsPage, providers = providersPage }
 		self._page = "key"
 		-- The pages share one slot, so the swap is a fade plus a short slide: the page
 		-- you leave drifts up and out, the one you enter rises into place. The slot is
@@ -21408,9 +21578,9 @@ return function(ctx)
 			self._page = name
 			self._pageGeneration = (self._pageGeneration or 0) + 1
 			local generation = self._pageGeneration
-			titleLabel.Text = name == "settings" and "Settings" or self.Title
+			titleLabel.Text = name == "settings" and "Settings" or (name == "providers" and self.GetKeyTitle or self.Title)
 			if pageIcon then
-				setIcon(pageIcon, name == "settings" and "arrow-left" or "settings")
+				setIcon(pageIcon, name == "key" and "settings" or "arrow-left")
 			end
 			if input:IsFocused() then
 				pcall(function()
@@ -21459,6 +21629,10 @@ return function(ctx)
 		self._showPage = showPage
 		if pageButton then
 			pageButton.MouseButton1Click:Connect(function()
+				if self._page == "providers" then
+					showPage("key", true)
+					return
+				end
 				showPage(self._page == "key" and "settings" or "key", true)
 			end)
 		end
@@ -21515,14 +21689,14 @@ return function(ctx)
 		end)
 	end
 
-	function KeySystem:_getKeyLink()
+	function KeySystem:_getKeyLink(provider)
 		if self._busy or self._resolved then
 			return
 		end
 		self:_setBusy(true)
 		self:_setStatus("Requesting a key link...", "Accent")
 		task.spawn(function()
-			local link, message = self:_requestLink()
+			local link, message = self:_requestLink(provider)
 			if self._destroyed then
 				return
 			end
