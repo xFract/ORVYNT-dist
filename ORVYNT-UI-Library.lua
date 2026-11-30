@@ -21637,23 +21637,35 @@ return function(ctx)
 			end)
 		end
 		local saved = self:Read()
+		local prefilled = saved ~= nil
 		if saved then
+			-- The text is masked before it ever reaches the field, so the key is not
+			-- readable for the frame between the assignment and applyMask.
 			self._keyText = saved
-			input.Text = saved
-			applyMask()
+			if self._masked then
+				maskText = string.rep("•", #saved)
+				input.Text = maskText
+			else
+				input.Text = saved
+			end
 		end
 		self:_enableDrag()
 		tween(backdrop, { BackgroundTransparency = 0.45 }, Motion.Calm)
 		self._openTween = tween(card, { BackgroundTransparency = 0, Position = UDim2.fromScale(0.5, 0.5) }, Motion.Slow, Enum.EasingStyle.Quint)
 		tween(cardStroke, { Transparency = 0 }, Motion.Calm)
 		tween(scale, { Scale = 1 }, Motion.Enter, Enum.EasingStyle.Back)
-		task.defer(function()
-			if not self._destroyed and input.Parent then
-				pcall(function()
-					input:CaptureFocus()
-				end)
-			end
-		end)
+		-- Focusing the field reveals the real key, because editing needs it. Doing that
+		-- on open would flash a saved key on screen for the first few frames, so the
+		-- autofocus is only for an empty field.
+		if not prefilled then
+			task.defer(function()
+				if not self._destroyed and input.Parent then
+					pcall(function()
+						input:CaptureFocus()
+					end)
+				end
+			end)
+		end
 	end
 	function KeySystem:_submitKey()
 		if self._busy or self._resolved or not self._input then
