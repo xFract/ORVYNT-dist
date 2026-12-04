@@ -8310,8 +8310,14 @@ return function(ctx)
 		bP:SetAttribute("NoDrag", true)
 		addCorner(bP, UDim.new(0, Radius.Large))
 		addStroke(bP)
-		table.insert(bN.Items[bO], { Frame = bP, Auto = b3, Seq = bN.Seq })
-		bP.LayoutOrder = #bN.Items[bO]
+		local items = bN.Items[bO]
+		-- Surviving cards keep their order after deletion (including any dock slots).
+		local order = #items + 1
+		for _, entry in ipairs(items) do
+			order = math.max(order, entry.Frame.LayoutOrder + 1)
+		end
+		bP.LayoutOrder = order
+		table.insert(items, { Frame = bP, Auto = b3, Seq = bN.Seq })
 		if b3 then
 			bN.Rebalance()
 		end
@@ -9090,6 +9096,9 @@ return function(ctx)
 			bP.Visible = false
 		end
 		function b0:Destroy()
+			if b0._destroyed then
+				return
+			end
 			for cw = #b0._items, 1, -1 do
 				local cx = b0._items[cw]
 				if type(cx.Destroy) == "function" then
@@ -9108,6 +9117,15 @@ return function(ctx)
 				end
 			end
 			bN.Counts[bO] = math.max(bN.Counts[bO] - 1, 0)
+			-- Auto placement may have moved this group to the other column.
+			for _, items in ipairs(bN.Items) do
+				for index, entry in ipairs(items) do
+					if entry.Frame == bP then
+						table.remove(items, index)
+						break
+					end
+				end
+			end
 			cv(true)
 			b0._destroyed = true
 			bM._controlsDirty = true
@@ -9235,12 +9253,13 @@ return function(ctx)
 			}
 		)
 		bQ:SetAttribute("NoDrag", true)
-		addCorner(bQ, UDim.new(0, Radius.Large))
-		addStroke(bQ)
+		local cardCorner = addCorner(bQ, UDim.new(0, Radius.Large))
+		local cardStroke = addStroke(bQ)
 		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = bQ })
+		local headerHeight = 40
 		local bR = create(
 			"Frame",
-			{ Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = Theme.Surface3, BorderSizePixel = 0, LayoutOrder = 1, Parent = bQ }
+			{ Size = UDim2.new(1, 0, 0, headerHeight), BackgroundColor3 = Theme.Surface3, BorderSizePixel = 0, LayoutOrder = 1, Active = popEnabled, ZIndex = 2, Parent = bQ }
 		)
 		addCorner(bR, UDim.new(0, Radius.Large))
 		create(
@@ -9255,10 +9274,12 @@ return function(ctx)
 			}
 		)
 		local actionWidth = isTouch and 40 or 32
+		local action
 		local bS = create("Frame", {
-			Size = UDim2.new(1, popEnabled and -actionWidth or 0, 1, 0),
+			Position = UDim2.fromOffset(3, 3),
+			Size = UDim2.new(1, -(popEnabled and actionWidth + 3 or 6), 1, -3),
 			BackgroundTransparency = 1,
-			ClipsDescendants = popEnabled,
+			ClipsDescendants = true,
 			ZIndex = 2,
 			Parent = bR,
 		})
@@ -9293,7 +9314,25 @@ return function(ctx)
 		local function bV(bW)
 			hideContainer(bW)
 		end
-		local panel, placeholder, stopPopout, dragInput
+		local panel, placeholder, placeholderCorner, stopPopout, dragInput, beginHeaderDrag
+		local rememberedCenter, settleDock, interruptPopout, releaseLift, panelScale, shadow, dockLabel
+		local popped = false
+		local function motion(duration)
+			local ok, reduced = pcall(function()
+				return ctx.Services.GuiService.ReducedMotionEnabled
+			end)
+			return ok and reduced and Motion.Instant or duration
+		end
+		local suppressedActivation = setmetatable({}, { __mode = "k" })
+		local function cancelHeaderDrag()
+			if dragInput then
+				suppressedActivation[dragInput] = true
+				dragInput = nil
+				if releaseLift then
+					releaseLift()
+				end
+			end
+		end
 		local actionIcon
 		local function closeActivePopups()
 			if bU.Current then
@@ -9301,32 +9340,56 @@ return function(ctx)
 			end
 			bN:_closePopups()
 		end
+		local function stopInteraction()
+			releaseLift = nil
+			cancelHeaderDrag()
+			beginHeaderDrag = nil
+			if stopPopout then
+				stopPopout()
+				stopPopout = nil
+			end
+		end
 		local function removePopout()
-			stopPopout()
-			dragInput = nil
+			stopInteraction()
+			popped = false
 			local index = table.find(bN._popPanels, panel)
 			if index then
 				table.remove(bN._popPanels, index)
 			end
+			Library._cornerBases[placeholderCorner] = nil
 			placeholder:Destroy()
 			panel:Destroy()
-			panel, placeholder, stopPopout = nil, nil, nil
+			panel, placeholder, placeholderCorner, panelScale, shadow, dockLabel = nil, nil, nil, nil, nil, nil
 		end
 		function bU:IsPoppedOut()
-			return panel ~= nil
+			return popped
 		end
 		function bU:PopOut()
-			if not popEnabled or panel or not bQ.Parent or not bU._userVisible or bU._destroyed or bN._destroyed then
+			if not popEnabled or popped or not bQ.Parent or not bU._userVisible or bU._destroyed or bN._destroyed then
 				return
 			end
+			if settleDock then
+				settleDock()
+			end
 			closeActivePopups()
+			popped = true
 			local layer = bN:_popoutLayer()
 			local scale = math.max(bN.Scale.Scale, 0.05)
-			local origin = (bQ.AbsolutePosition - layer.AbsolutePosition) / scale + Vector2.new(22, -14)
+			local viewport = bN.Gui.AbsoluteSize / scale
+			local relativePosition = (bQ.AbsolutePosition - layer.AbsolutePosition) / scale
 			local dockedSize = bQ.AbsoluteSize / scale
+			local requestedCenter = rememberedCenter
+			if not requestedCenter and dockedSize.X > 0 and (relativePosition.X ~= 0 or relativePosition.Y ~= 0) then
+				requestedCenter = relativePosition + Vector2.new(dockedSize.X / 2 + 22, -14)
+			elseif dockedSize.X <= 0 then
+				dockedSize = Vector2.new(math.min(320, viewport.X), headerHeight)
+			end
+			local animateEnter = bN.Open and layer.Visible and bN.Root.Visible and motion(Motion.Enter) > 0
+				and dockedSize.Y > 0 and ctx.Chrome.isOnScreen(bR, bN.Body, bR.AbsolutePosition + bR.AbsoluteSize / 2)
 			placeholder = create("TextButton", {
 				Name = "TabboxDock",
-				Size = UDim2.new(1, 0, 0, 40),
+				Size = UDim2.new(1, 0, 0, animateEnter and dockedSize.Y or headerHeight),
+				ClipsDescendants = true,
 				BackgroundColor3 = Theme.Surface2,
 				BackgroundTransparency = 0.6,
 				BorderSizePixel = 0,
@@ -9336,12 +9399,13 @@ return function(ctx)
 				Parent = bQ.Parent,
 			})
 			placeholder:SetAttribute("NoDrag", true)
-			addCorner(placeholder, UDim.new(0, Radius.Large))
+			placeholderCorner = addCorner(placeholder, UDim.new(0, Radius.Large))
 			addStroke(placeholder, Theme.Stroke, 1).Transparency = 0.3
-			createLabel({
-				Size = UDim2.new(1, -24, 1, 0),
+			dockLabel = createLabel({
+				Size = UDim2.new(1, -24, 0, headerHeight),
 				Position = UDim2.fromOffset(12, 0),
 				Text = "Popped out · Dock",
+				TextTransparency = animateEnter and 1 or 0,
 				TextSize = Type.Caption,
 				FontFace = Fonts.Regular,
 				TextColor3 = Theme.Muted,
@@ -9351,31 +9415,41 @@ return function(ctx)
 			placeholder.Activated:Connect(function()
 				bU:Dock()
 			end)
-			local gripHeight = isTouch and 48 or 38
 			panel = create("Frame", {
 				Name = "TabboxPopOut",
 				BackgroundTransparency = 1,
 				Parent = layer,
 			})
 			panel:SetAttribute("NoDrag", true)
-			local grip = createLabel({
-				Name = "TabboxDragGrip",
-				Size = UDim2.new(1, 0, 0, gripHeight),
-				BackgroundTransparency = 0,
-				BackgroundColor3 = Theme.Surface3,
-				Text = "Drag to move",
-				TextSize = Type.Caption,
-				TextColor3 = Theme.Muted,
-				TextXAlignment = Enum.TextXAlignment.Center,
-				Active = true,
+			-- Scale the visual shell without changing the pointer's top-left coordinate space.
+			local surface = create("Frame", {
+				Name = "TabboxSurface",
+				Size = UDim2.fromScale(1, 1),
+				BackgroundColor3 = Theme.Surface2,
+				BorderSizePixel = 0,
+				ClipsDescendants = true,
 				Parent = panel,
 			})
-			grip:SetAttribute("NoDrag", true)
-			addCorner(grip, UDim.new(0, Radius.Large))
+			surface:SetAttribute("NoDrag", true)
+			panelScale = create("UIScale", { Scale = animateEnter and 0.97 or 1, Parent = panel })
+			shadow = create("ImageLabel", {
+				Position = UDim2.fromOffset(-24, -18),
+				Size = UDim2.new(1, 48, 1, 44),
+				BackgroundTransparency = 1,
+				Image = Assets.Shadow,
+				ImageColor3 = Color3.new(0, 0, 0),
+				ImageTransparency = animateEnter and 1 or 0.35,
+				ScaleType = Enum.ScaleType.Slice,
+				SliceCenter = Rect.new(49, 49, 450, 450),
+				ZIndex = 0,
+				Parent = panel,
+			})
+			cardCorner.Parent = surface
+			cardStroke.Parent = surface
 			local scroll = create("ScrollingFrame", {
 				Name = "TabboxScroll",
-				Position = UDim2.fromOffset(0, gripHeight),
-				Size = UDim2.new(1, 0, 1, -gripHeight),
+				Position = UDim2.fromOffset(0, headerHeight),
+				Size = UDim2.new(1, 0, 1, -headerHeight),
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				CanvasSize = UDim2.new(),
@@ -9385,7 +9459,7 @@ return function(ctx)
 				VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
 				ElasticBehavior = Enum.ElasticBehavior.Never,
 				ZIndex = 1,
-				Parent = panel,
+				Parent = surface,
 			})
 			scroll:SetAttribute("NoDrag", true)
 			table.insert(bN._popPanels, panel)
@@ -9394,43 +9468,85 @@ return function(ctx)
 				return bN.Open and not bN._destroyed and not bN._popoutModal and layer.Visible and panel.Visible
 					and (not dragInput or dragGeneration == bN._minimizeGeneration)
 			end
-			local renderedOrigin
+			local renderedOrigin, entryTween
+			interruptPopout = function()
+				if entryTween then
+					entryTween:Cancel()
+					entryTween = nil
+					local position = panel.Position
+					renderedOrigin = Vector2.new(position.X.Offset, position.Y.Offset)
+					requestedCenter = renderedOrigin + Vector2.new(panel.Size.X.Offset / 2, 0)
+				end
+			end
+			local function bodyHeight()
+				return bQ.AbsoluteSize.Y / (math.max(bN.Scale.Scale, 0.05) * panelScale.Scale)
+			end
 			local function fit(height)
 				local viewport = bN.Gui.AbsoluteSize / math.max(bN.Scale.Scale, 0.05)
 				local padX, padY = math.clamp((viewport.X - 1) / 2, 0, 8), math.clamp((viewport.Y - 1) / 2, 0, 8)
 				local width = math.min(math.max(dockedSize.X, 1), math.max(viewport.X - 2 * padX, 1))
-				local contentHeight = math.max(height, 40)
-				height = math.min(contentHeight + gripHeight, math.max(viewport.Y - 2 * padY, 1))
-				local visibleGrip = math.min(gripHeight, height)
-				grip.Size = UDim2.new(1, 0, 0, visibleGrip)
-				scroll.Position = UDim2.fromOffset(0, visibleGrip)
-				scroll.Size = UDim2.new(1, 0, 1, -visibleGrip)
+				local contentHeight = math.max(height, 1)
+				height = math.min(contentHeight + headerHeight, math.max(viewport.Y - 2 * padY, 1))
+				local visibleHeader = math.min(headerHeight, height)
+				bR.Size = UDim2.new(1, 0, 0, visibleHeader)
+				scroll.Position = UDim2.fromOffset(0, visibleHeader)
+				scroll.Size = UDim2.new(1, 0, 1, -visibleHeader)
 				panel.Size = UDim2.fromOffset(width, height)
 				scroll.CanvasSize = UDim2.fromOffset(0, contentHeight)
-				-- Offsets can quantize; retain fractional drag movement separately from the GUI.
+				local center = requestedCenter or Vector2.new(viewport.X / 2, (viewport.Y - height) / 2)
+				-- Groupbox positions are center-X/top-Y; this panel's GUI uses top-left offsets.
 				renderedOrigin = Vector2.new(
-					math.clamp(origin.X, padX, math.max(viewport.X - width - padX, padX)),
-					math.clamp(origin.Y, padY, math.max(viewport.Y - height - padY, padY))
+					math.clamp(center.X - width / 2, padX, math.max(viewport.X - width - padX, padX)),
+					math.clamp(center.Y, padY, math.max(viewport.Y - height - padY, padY))
 				)
-				panel.Position = UDim2.fromOffset(renderedOrigin.X, renderedOrigin.Y)
-			end
-			fit(dockedSize.Y)
-			bQ.Parent = scroll
-			local lastPointer
-			grip.InputBegan:Connect(function(input)
-				if not dragInput and canDrag() and isPressInput(input) then
-					dragInput = input
-					dragGeneration = bN._minimizeGeneration
-					lastPointer = Vector2.new(input.Position.X, input.Position.Y)
-					closeActivePopups()
+				if not entryTween then
+					panel.Position = UDim2.fromOffset(renderedOrigin.X, renderedOrigin.Y)
 				end
-			end)
+			end
+			bR.Parent = surface
+			bQ.BackgroundTransparency = 1
+			bQ.Parent = scroll
+			fit(dockedSize.Y - headerHeight)
+			if animateEnter then
+				local target = panel.Position
+				panel.Position = UDim2.fromOffset(relativePosition.X, relativePosition.Y)
+				entryTween = tween(panel, { Position = target }, Motion.Enter, Enum.EasingStyle.Quint)
+				tween(placeholder, { Size = UDim2.new(1, 0, 0, headerHeight) }, Motion.Enter, Enum.EasingStyle.Quint)
+				tween(dockLabel, { TextTransparency = 0 }, motion(Motion.Slow))
+				tween(panelScale, { Scale = 1 }, motion(Motion.Linger), Enum.EasingStyle.Back)
+				tween(shadow, { ImageTransparency = 0.35 }, motion(Motion.Enter))
+			end
+			local lastPointer, dragging
+			releaseLift = function()
+				if dragging then
+					dragging = false
+					tween(panelScale, { Scale = 1 }, motion(Motion.Enter), Enum.EasingStyle.Back)
+					tween(shadow, { ImageTransparency = 0.35 }, motion(Motion.Slow))
+				end
+			end
+			beginHeaderDrag = function(input, fromTab)
+				if not isPressInput(input) then
+					return
+				end
+				if dragInput then
+					if input ~= dragInput then
+						suppressedActivation[input] = true
+					end
+					return
+				end
+				local pointer = Vector2.new(input.Position.X, input.Position.Y)
+				if canDrag() and (fromTab or not ctx.UI.pointInFrame(pointer, action)) then
+					dragInput, dragging = input, false
+					dragGeneration = bN._minimizeGeneration
+					lastPointer = pointer
+				end
+			end
 			local stopChanged = bN:_listen("Changed", function(input)
 				if not dragInput then
 					return
 				end
 				if not canDrag() then
-					dragInput = nil
+					cancelHeaderDrag()
 					return
 				end
 				if dragInput.UserInputType == Enum.UserInputType.Touch then
@@ -9441,27 +9557,44 @@ return function(ctx)
 					return
 				end
 				local pointer = Vector2.new(input.Position.X, input.Position.Y)
+				local delta = pointer - lastPointer
+				if not dragging then
+					if delta.Magnitude < (dragInput.UserInputType == Enum.UserInputType.Touch and 8 or 5) then
+						return
+					end
+					interruptPopout()
+					dragging = true
+					suppressedActivation[dragInput] = true
+					closeActivePopups()
+					tween(panelScale, { Scale = 1.025 }, motion(Motion.Quick), Enum.EasingStyle.Quint)
+					tween(shadow, { ImageTransparency = 0.15 }, motion(Motion.Quick))
+				end
 				local currentScale = math.max(bN.Scale.Scale, 0.05)
-				origin = renderedOrigin + (pointer - lastPointer) / currentScale
+				local halfWidth = panel.Size.X.Offset / 2
+				requestedCenter = renderedOrigin + Vector2.new(halfWidth, 0) + delta / currentScale
 				lastPointer = pointer
-				fit(bQ.AbsoluteSize.Y / currentScale)
-				origin = renderedOrigin
+				fit(bodyHeight())
+				-- Retain fractional movement and reverse immediately at viewport edges.
+				requestedCenter = renderedOrigin + Vector2.new(halfWidth, 0)
+				rememberedCenter = requestedCenter
 			end)
 			local stopEnded = bN:_listen("Ended", function(input)
 				if input == dragInput or (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1
 					and input.UserInputType == Enum.UserInputType.MouseButton1) then
 					dragInput = nil
+					releaseLift()
 				end
 			end)
 			local stopRender = bN:_listen("Render", function()
 				if not canDrag() then
-					dragInput = nil
+					cancelHeaderDrag()
 				end
-				fit(bQ.AbsoluteSize.Y / math.max(bN.Scale.Scale, 0.05))
+				if entryTween and entryTween.PlaybackState == Enum.PlaybackState.Completed then
+					entryTween = nil
+				end
+				fit(bodyHeight())
 			end)
-			local focusConnection = ctx.Services.UserInputService.WindowFocusReleased:Connect(function()
-				dragInput = nil
-			end)
+			local focusConnection = ctx.Services.UserInputService.WindowFocusReleased:Connect(cancelHeaderDrag)
 			table.insert(bN._connections, focusConnection)
 			stopPopout = function()
 				stopRender()
@@ -9477,18 +9610,83 @@ return function(ctx)
 			bN._controlsDirty = true
 		end
 		function bU:Dock()
-			if not panel or bU._destroyed or bN._destroyed then
+			if not popped or bU._destroyed or bN._destroyed then
 				return
 			end
+			popped = false
 			closeActivePopups()
-			bQ.LayoutOrder = placeholder.LayoutOrder
-			bQ.Parent = placeholder.Parent
-			removePopout()
+			stopInteraction()
+			interruptPopout()
+			interruptPopout = nil
 			setIcon(actionIcon, "picture-in-picture-2")
 			bN._controlsDirty = true
+			local stopDockRender, dockTween, dockCompleted
+			local function finish()
+				if settleDock ~= finish then
+					return
+				end
+				settleDock = nil
+				if dockCompleted then
+					dockCompleted:Disconnect()
+					dockTween:Cancel()
+				end
+				if stopDockRender then
+					stopDockRender()
+				end
+				if not bN._destroyed and slot.Parent then
+					bQ.LayoutOrder = placeholder.LayoutOrder
+					bQ.Parent = slot
+					bQ.BackgroundTransparency = 0
+					bR.Size = UDim2.new(1, 0, 0, headerHeight)
+					bR.Parent = bQ
+					cardCorner.Parent = bQ
+					cardStroke.Parent = bQ
+				end
+				removePopout()
+				bN._controlsDirty = true
+			end
+			settleDock = finish
+			local function canAnimateDock()
+				return bU._userVisible and bN.Open and not bN._destroyed and not bN._popoutModal
+					and bN.Root.Visible and placeholder.Parent and placeholder.AbsoluteSize.X > 0
+					and ctx.Chrome.isOnScreen(placeholder, bN.Body,
+						placeholder.AbsolutePosition + Vector2.new(placeholder.AbsoluteSize.X / 2, math.min(placeholder.AbsoluteSize.Y, headerHeight * bN.Scale.Scale) / 2))
+			end
+			local duration = motion(Motion.Slow)
+			if duration <= 0 or not canAnimateDock() then
+				finish()
+				return
+			end
+			panel.Interactable = false
+			placeholder.Interactable = false
+			local layer = panel.Parent
+			local scale = math.max(bN.Scale.Scale, 0.05)
+			local target = (placeholder.AbsolutePosition - layer.AbsolutePosition) / scale
+			local width = placeholder.AbsoluteSize.X / scale
+			local height = headerHeight + bQ.AbsoluteSize.Y / (scale * panelScale.Scale)
+			tween(placeholder, { Size = UDim2.new(1, 0, 0, height) }, duration, Enum.EasingStyle.Quint)
+			tween(dockLabel, { TextTransparency = 1 }, Motion.Fast)
+			dockTween = tween(panel, {
+				Position = UDim2.fromOffset(target.X, target.Y),
+				Size = UDim2.fromOffset(width, height),
+			}, duration, Enum.EasingStyle.Quint)
+			tween(panelScale, { Scale = 1 }, Motion.Base)
+			tween(shadow, { ImageTransparency = 1 }, duration)
+			dockCompleted = dockTween.Completed:Connect(finish)
+			stopDockRender = bN:_listen("Render", function()
+				if not canAnimateDock() then
+					-- Do not remove a listener while the window is iterating the Render list.
+					task.defer(finish)
+				end
+			end)
 		end
 		if popEnabled then
-			local action = create("ImageButton", {
+			bR.InputBegan:Connect(function(input)
+				if beginHeaderDrag then
+					beginHeaderDrag(input, false)
+				end
+			end)
+			action = create("ImageButton", {
 				Name = "ToggleTabboxPopOut",
 				AnchorPoint = Vector2.new(1, 0.5),
 				Position = UDim2.fromScale(1, 0.5),
@@ -9572,33 +9770,23 @@ return function(ctx)
 					Parent = bS,
 				}
 			)
-			local b2 = create(
-				"Frame",
-				{
-					AnchorPoint = Vector2.new(0.5, 0.5),
-					Position = UDim2.fromScale(0.5, 0.5),
-					Size = UDim2.new(1, -12, 1, 0),
-					BackgroundTransparency = 1,
-					ZIndex = 2,
-					Parent = b1,
-				}
-			)
-			create(
-				"UIListLayout",
-				{
-					FillDirection = Enum.FillDirection.Horizontal,
-					HorizontalAlignment = Enum.HorizontalAlignment.Center,
-					VerticalAlignment = Enum.VerticalAlignment.Center,
-					SortOrder = Enum.SortOrder.LayoutOrder,
-					Padding = UDim.new(0, 6),
-					Parent = b2,
-				}
-			)
+			addCorner(b1, UDim.new(0, Radius.Small))
+			b1.ClipsDescendants = true
+			local b2 = create("Frame", {
+				Position = UDim2.fromOffset(6, 0),
+				Size = UDim2.new(1, -12, 1, 0),
+				BackgroundTransparency = 1,
+				ClipsDescendants = true,
+				ZIndex = 2,
+				Parent = b1,
+			})
 			local b3
 			if b_.Icon then
 				b3 = create(
 					"ImageLabel",
 					{
+						AnchorPoint = Vector2.new(0, 0.5),
+						Position = UDim2.fromScale(0, 0.5),
 						Size = UDim2.fromOffset(13, 13),
 						BackgroundTransparency = 1,
 						ImageColor3 = Theme.Muted,
@@ -9610,14 +9798,16 @@ return function(ctx)
 				)
 				setIcon(b3, b_.Icon)
 			end
+			local iconReserve = b3 and 19 or 0
 			local b4 = createLabel({
-				Size = UDim2.new(0, 0, 1, 0),
-				AutomaticSize = Enum.AutomaticSize.X,
+				Position = UDim2.fromOffset(iconReserve, 0),
+				Size = UDim2.new(1, -iconReserve, 1, 0),
+				TextXAlignment = b3 and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center,
 				Text = b0,
 				TextSize = Type.Body,
 				FontFace = Fonts.Bold,
 				TextColor3 = Theme.Muted,
-				TextTruncate = Enum.TextTruncate.None,
+				TextTruncate = Enum.TextTruncate.AtEnd,
 				LayoutOrder = 2,
 				ZIndex = 2,
 				Parent = b2,
@@ -9725,8 +9915,18 @@ return function(ctx)
 					tween(b4, { TextColor3 = Theme.Muted }, Motion.Quick)
 				end
 			end)
-			b1.Activated:Connect(function()
-				bU:SelectTab(b7)
+			if popEnabled then
+				b1.InputBegan:Connect(function(input)
+					suppressedActivation[input] = nil
+					if beginHeaderDrag then
+						beginHeaderDrag(input, true)
+					end
+				end)
+			end
+			b1.Activated:Connect(function(input)
+				if not input or not suppressedActivation[input] then
+					bU:SelectTab(b7)
+				end
 			end)
 			table.insert(bU.Tabs, b7)
 			table.insert(bM._groupboxes, b7)
@@ -9758,6 +9958,9 @@ return function(ctx)
 				return
 			end
 			bU._userVisible = bY
+			if not bY and settleDock then
+				settleDock()
+			end
 			if bU.Current then
 				if not bY then
 					bV(bU.Current)
@@ -9767,7 +9970,7 @@ return function(ctx)
 			bQ.Visible = bY
 			if panel then
 				if not bY then
-					dragInput = nil
+					cancelHeaderDrag()
 				end
 				panel.Visible = bY
 				placeholder.Visible = bY
@@ -9787,6 +9990,13 @@ return function(ctx)
 			if bU._destroyed then
 				return
 			end
+			if settleDock then
+				settleDock()
+			end
+			if interruptPopout then
+				interruptPopout()
+				interruptPopout = nil
+			end
 			if panel then
 				closeActivePopups()
 			end
@@ -9796,6 +10006,7 @@ return function(ctx)
 			bO.Counts[bP] = math.max(bO.Counts[bP] - 1, 0)
 			bU._destroyed = true
 			bN._controlsDirty = true
+			Library._cornerBases[cardCorner] = nil
 			bQ:Destroy()
 			if panel then
 				removePopout()
@@ -10459,8 +10670,57 @@ return function(ctx)
 	end
 	function Container:ConfigManager(options)
 		options = normalizeOptions(options, { Title = "Name" })
-		local bQ = resolveManagerGroupbox(self, options, "Configs", "folder")
 		local bR = self.Window
+		local moreContainer, shareContainer = options.MoreContainer, options.ShareContainer
+		assert(not moreContainer or moreContainer.Window == bR, "MoreContainer must belong to the same window")
+		assert(not shareContainer or shareContainer.Window == bR, "ShareContainer must belong to the same window")
+		local combined = not (self._groupbox or options.Inline or moreContainer or shareContainer)
+		local mainOptions = options
+		if combined then
+			mainOptions = table.clone(options)
+			mainOptions.Side = (options.Side == "Right" or options.Side == 2) and "Right" or "Left"
+		end
+		local bQ = resolveManagerGroupbox(self, mainOptions, "Configs", "folder")
+		local moreGroup, shareGroup = bQ, bQ
+		if combined then
+			local side = mainOptions.Side == "Left" and "Right" or "Left"
+			moreGroup = resolveManagerGroupbox(self, { Side = side }, "More & Share", "settings")
+			shareGroup = moreGroup
+		else
+			if moreContainer then
+				moreGroup = resolveManagerGroupbox(moreContainer, {}, "More", "settings")
+			end
+			if shareContainer then
+				shareGroup = resolveManagerGroupbox(shareContainer, {}, "Share", "share-2")
+			end
+		end
+		local live = true
+		local function isLive()
+			return live and not bR._destroyed
+		end
+		local function ownsControls(group)
+			local owned = {}
+			return function(control)
+				if group ~= bQ then
+					table.insert(owned, control)
+				end
+				return control
+			end, function(createdGroup)
+				if group._destroyed then return end
+				for _, control in ipairs(owned) do
+					control:Destroy()
+				end
+				if createdGroup and #group._items == 0 then
+					group:Destroy()
+				end
+			end
+		end
+		local ownMore, cleanMore = ownsControls(moreGroup)
+		local ownShare, cleanShare = ownMore, cleanMore
+		if shareGroup ~= moreGroup then
+			ownShare, cleanShare = ownsControls(shareGroup)
+		end
+		local moreSelection
 		local bS = {}
 		local bT, bU, bV
 		local function bW(bX, bY, bZ)
@@ -10468,7 +10728,7 @@ return function(ctx)
 		end
 		local bX
 		local function bY()
-			if not bU then
+			if not bU or not isLive() then
 				return
 			end
 			local bZ = #bR:ListConfigs()
@@ -10480,6 +10740,9 @@ return function(ctx)
 				)
 			)
 			bT:Repaint()
+			if moreSelection and not moreSelection._destroyed then
+				moreSelection:Set("Selected: " .. (bT:Get() or "none"))
+			end
 			if bX then
 				local b_ = bT:Get()
 				bX:Set(b_ ~= nil and bR:GetAutoload() == b_, true)
@@ -10560,8 +10823,16 @@ return function(ctx)
 				bY()
 			end,
 		})
-		bQ:Divider({ Text = "more" })
-		bQ:ButtonRow({
+		if moreGroup == bQ then
+			bQ:Divider({ Text = "more" })
+		else
+			if combined then
+				ownMore(moreGroup:Divider({ Text = "more" }))
+			end
+			moreSelection = ownMore(moreGroup:Label("Selected: none"))
+			ownMore(moreGroup:Label("Enter the new name in Configs, then choose Rename."))
+		end
+		ownMore(moreGroup:ButtonRow({
 			{
 				Name = "Rename",
 				Callback = function()
@@ -10575,8 +10846,8 @@ return function(ctx)
 					bS:Reset()
 				end,
 			},
-		})
-		bV = bQ:Dropdown({
+		}))
+		bV = ownMore(moreGroup:Dropdown({
 			Name = "Autoload mode",
 			Stacked = true,
 			Options = { "All accounts", "This account" },
@@ -10585,24 +10856,32 @@ return function(ctx)
 			Callback = function(b2)
 				bS:SetAutoloadMode(b2 == "This account" and "Account" or "Global")
 			end,
-		})
-		bQ:Divider({ Text = "share" })
-		bQ:Button({
+		}))
+		if shareGroup == bQ then
+			bQ:Divider({ Text = "share" })
+		else
+			if combined then
+				ownShare(shareGroup:Divider({ Text = "share" }))
+			end
+			ownShare(shareGroup:Label("Copy current settings, or set the import name in Configs."))
+		end
+		ownShare(shareGroup:Button({
 			Name = "Copy code",
 			Callback = function()
 				bS:Export()
 			end,
-		})
-		local b2 = createActionInput(bQ, "paste a config code...", nil, function(b2)
+		}))
+		local b2 = ownShare(createActionInput(shareGroup, "paste a config code...", nil, function(b2)
 			bS:Import(b2)
-		end)
-		bQ:Button({
+		end))
+		ownShare(shareGroup:Button({
 			Name = "Import code",
 			Callback = function()
 				bS:Import(b2:Get())
 			end,
-		})
+		}))
 		function bS:Refresh()
+			if not isLive() then return end
 			local b3 = bR:ListConfigs()
 			local b4 = bT:Get()
 			bT:Refresh(b3, true)
@@ -10616,6 +10895,7 @@ return function(ctx)
 			bT:Set(b4, true)
 		end
 		function bS:Create(b4)
+			if not isLive() then return end
 			b4 = trim(b4)
 			if b4 == "" then
 				bW(false, "Name the config", "Type a name before creating it")
@@ -10638,6 +10918,7 @@ return function(ctx)
 			bW(b5, b5 and "Config created" or "Create failed", b5 and b4 or tostring(b6))
 		end
 		function bS:Save(b4)
+			if not isLive() then return end
 			local b5 = trim(b1:Get())
 			if not b4 and b5 ~= "" and b5 ~= bT:Get() then
 				return bS:Create(b5)
@@ -10659,6 +10940,7 @@ return function(ctx)
 			bW(b6, b6 and "Config saved" or "Save failed", b6 and b4 or tostring(b7))
 		end
 		function bS:Load(b4)
+			if not isLive() then return end
 			b4 = b4 or bZ()
 			if not b4 then
 				return
@@ -10668,6 +10950,7 @@ return function(ctx)
 			bW(b5, b5 and "Config loaded" or "Load failed", b5 and b4 or tostring(b6))
 		end
 		function bS:Delete(b4)
+			if not isLive() then return end
 			b4 = b4 or bZ()
 			if not b4 then
 				return
@@ -10678,6 +10961,7 @@ return function(ctx)
 				Icon = "trash-2",
 				ConfirmText = "Delete",
 				Callback = function()
+					if not isLive() then return end
 					local b5, b6 = bR:DeleteConfig(b4)
 					if b5 then
 						if bR:GetAutoload("Account") == b4 then
@@ -10694,6 +10978,7 @@ return function(ctx)
 			})
 		end
 		function bS:Rename(b4, b5)
+			if not isLive() then return end
 			b4 = b4 or bZ()
 			if not b4 then
 				return
@@ -10715,18 +11000,20 @@ return function(ctx)
 			bW(b6, b6 and "Config renamed" or "Rename failed", b6 and (b4 .. " -> " .. b5) or tostring(b7))
 		end
 		function bS:Reset()
+			if not isLive() then return end
 			bR:Confirm({
 				Title = "Reset settings",
 				Content = [[Put every setting back to its default and delete this script's folder? Saved configs, themes and autoload are removed for good.]],
 				Icon = "rotate-ccw",
 				ConfirmText = "Reset",
 				Callback = function()
+					if not isLive() then return end
 					bR:ResetConfig()
 					local b4 = bR:ClearWorkspace()
 					bR:_applyDefaultTheme()
 					bT:Set(nil, true)
 					bS:Refresh()
-					bV:Set("All accounts", true)
+					if not bV._destroyed then bV:Set("All accounts", true) end
 					bW(
 						b4,
 						b4 and "Settings reset" or "Reset incomplete",
@@ -10737,6 +11024,7 @@ return function(ctx)
 			})
 		end
 		function bS:SetAutoload(b4)
+			if not isLive() then return end
 			b4 = b4 or bZ()
 			if not b4 then
 				return
@@ -10746,6 +11034,7 @@ return function(ctx)
 			bW(b5, b5 and "Autoload set" or "Autoload failed", b5 and b4 or tostring(b6))
 		end
 		function bS:ClearAutoload()
+			if not isLive() then return end
 			local b4 = bR:GetAutoload()
 			if not b4 then
 				bW(false, "No autoload", "Nothing is set to autoload")
@@ -10756,6 +11045,7 @@ return function(ctx)
 			bW(b5, b5 and "Autoload cleared" or "Clear failed", b5 and b4 or tostring(b6))
 		end
 		function bS:ToggleAutoload(b4)
+			if not isLive() then return end
 			b4 = b4 or bZ()
 			if not b4 then
 				return
@@ -10767,14 +11057,16 @@ return function(ctx)
 			end
 		end
 		function bS:SetAutoloadMode(b4)
+			if not isLive() then return end
 			local b5, b6 = bR:SetAutoloadMode(b4)
 			local b7 = b4 == "Account" and "This account" or "All accounts"
-			if bV:Get() ~= b7 then
+			if not bV._destroyed and bV:Get() ~= b7 then
 				bV:Set(b7, true)
 			end
 			bW(b5 ~= false, b5 ~= false and "Autoload mode" or "Mode change failed", b5 ~= false and b7 or tostring(b6))
 		end
 		function bS:Export(b4)
+			if not isLive() then return end
 			local b5, b6 = bR:ExportConfig(b4)
 			if not b5 then
 				bW(false, "Export failed", tostring(b6))
@@ -10784,6 +11076,7 @@ return function(ctx)
 			return b5
 		end
 		function bS:Import(b4)
+			if not isLive() then return end
 			b4 = trim(b4)
 			if b4 == "" then
 				bW(false, "Nothing to import", "Paste a config code first")
@@ -10810,9 +11103,10 @@ return function(ctx)
 				return
 			end
 			local function b8()
+				if not isLive() then return end
 				local b9, ca = bR:ImportConfig(b4, b7, true)
 				if b9 then
-					b2:Set("")
+					if not b2._destroyed then b2:Set("") end
 					if b7 then
 						b1:Set("")
 						b3(b7)
@@ -10839,6 +11133,7 @@ return function(ctx)
 			b8()
 		end
 		local b4 = bR:OnConfigChanged(function()
+			if not isLive() then return end
 			bS:Refresh()
 			if bR.LoadedConfig and bT:Get() == nil then
 				bT:Set(bR.LoadedConfig, true)
@@ -10846,6 +11141,13 @@ return function(ctx)
 		end)
 		bU._listeners = bU._listeners or {}
 		table.insert(bU._listeners, b4)
+		table.insert(bU._listeners, function()
+			live = false
+			if moreGroup ~= bQ then cleanMore(combined or not moreContainer._groupbox) end
+			if shareGroup ~= bQ and shareGroup ~= moreGroup then
+				cleanShare(not shareContainer._groupbox)
+			end
+		end)
 		bY()
 		return bS
 	end
