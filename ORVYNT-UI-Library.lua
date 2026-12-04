@@ -5368,12 +5368,14 @@ return function(ctx)
 			a9(false)
 		end)
 		a4.FocusLost:Connect(function(bb)
-			local cancelled = cancelEdit
-			cancelEdit = false
+			local blocked = control and (control._premiumLocked or control.Disabled or control._dependDisabled or isDestroyed(control))
 			a7 = false
 			tween(a2, { Color = Theme.Stroke }, Motion.Quick)
 			a9(false)
-			if cancelled or (control and (control._premiumLocked or control.Disabled or control._dependDisabled or isDestroyed(control))) then
+			if blocked or cancelEdit then
+				if not blocked then
+					cancelEdit = false
+				end
 				a4.Text = a5
 				return
 			end
@@ -5941,17 +5943,19 @@ return function(ctx)
 			cancelEdit = false
 		end)
 		a7.FocusLost:Connect(function()
+			local blocked = bh._premiumLocked or bh.Disabled or bh._dependDisabled or isDestroyed(bh)
 			local cancelled = cancelEdit
-			cancelEdit = false
+			if not blocked then
+				cancelEdit = false
+			end
 			local bj = tonumber(a7.Text)
-			local blocked = cancelled or bh._premiumLocked or bh.Disabled or bh._dependDisabled or isDestroyed(bh)
 			ba = false
 			a7.Visible = false
 			a8.Visible = false
 			a6.Visible = true
 			a9.Visible = true
 			tween(a5, { Color = Theme.Stroke }, Motion.Base)
-			if not blocked and bj then
+			if not (blocked or cancelled) and bj then
 				bh:Set(bj)
 			end
 			bb(false)
@@ -7494,10 +7498,12 @@ return function(ctx)
 			tween(bf, { Color = Theme.StrokeHover }, Motion.Quick)
 		end)
 		bh.FocusLost:Connect(function()
-			local cancelled = cancelHex
-			cancelHex = false
+			local blocked = bj._premiumLocked or bj.Disabled or bj._dependDisabled or isDestroyed(bj)
 			tween(bf, { Color = Theme.Stroke }, Motion.Quick)
-			if cancelled or bj._premiumLocked or bj.Disabled or bj._dependDisabled or isDestroyed(bj) then
+			if blocked or cancelHex then
+				if not blocked then
+					cancelHex = false
+				end
 				bh.Text = bo(bj.Value)
 				return
 			end
@@ -9287,7 +9293,7 @@ return function(ctx)
 		local function bV(bW)
 			hideContainer(bW)
 		end
-		local panel, placeholder, stopRender
+		local panel, placeholder, stopPopout, dragInput
 		local actionIcon
 		local function closeActivePopups()
 			if bU.Current then
@@ -9296,16 +9302,15 @@ return function(ctx)
 			bN:_closePopups()
 		end
 		local function removePopout()
-			if stopRender then
-				stopRender()
-			end
+			stopPopout()
+			dragInput = nil
 			local index = table.find(bN._popPanels, panel)
 			if index then
 				table.remove(bN._popPanels, index)
 			end
 			placeholder:Destroy()
 			panel:Destroy()
-			panel, placeholder, stopRender = nil, nil, nil
+			panel, placeholder, stopPopout = nil, nil, nil
 		end
 		function bU:IsPoppedOut()
 			return panel ~= nil
@@ -9346,8 +9351,31 @@ return function(ctx)
 			placeholder.Activated:Connect(function()
 				bU:Dock()
 			end)
-			panel = create("ScrollingFrame", {
+			local gripHeight = isTouch and 48 or 38
+			panel = create("Frame", {
 				Name = "TabboxPopOut",
+				BackgroundTransparency = 1,
+				Parent = layer,
+			})
+			panel:SetAttribute("NoDrag", true)
+			local grip = createLabel({
+				Name = "TabboxDragGrip",
+				Size = UDim2.new(1, 0, 0, gripHeight),
+				BackgroundTransparency = 0,
+				BackgroundColor3 = Theme.Surface3,
+				Text = "Drag to move",
+				TextSize = Type.Caption,
+				TextColor3 = Theme.Muted,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				Active = true,
+				Parent = panel,
+			})
+			grip:SetAttribute("NoDrag", true)
+			addCorner(grip, UDim.new(0, Radius.Large))
+			local scroll = create("ScrollingFrame", {
+				Name = "TabboxScroll",
+				Position = UDim2.fromOffset(0, gripHeight),
+				Size = UDim2.new(1, 0, 1, -gripHeight),
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				CanvasSize = UDim2.new(),
@@ -9357,27 +9385,94 @@ return function(ctx)
 				VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
 				ElasticBehavior = Enum.ElasticBehavior.Never,
 				ZIndex = 1,
-				Parent = layer,
+				Parent = panel,
 			})
-			panel:SetAttribute("NoDrag", true)
+			scroll:SetAttribute("NoDrag", true)
 			table.insert(bN._popPanels, panel)
+			local dragGeneration
+			local function canDrag()
+				return bN.Open and not bN._destroyed and not bN._popoutModal and layer.Visible and panel.Visible
+					and (not dragInput or dragGeneration == bN._minimizeGeneration)
+			end
+			local renderedOrigin
 			local function fit(height)
 				local viewport = bN.Gui.AbsoluteSize / math.max(bN.Scale.Scale, 0.05)
-				local width = math.min(math.max(dockedSize.X, 1), math.max(viewport.X - 16, 1))
+				local padX, padY = math.clamp((viewport.X - 1) / 2, 0, 8), math.clamp((viewport.Y - 1) / 2, 0, 8)
+				local width = math.min(math.max(dockedSize.X, 1), math.max(viewport.X - 2 * padX, 1))
 				local contentHeight = math.max(height, 40)
-				height = math.min(contentHeight, math.max(viewport.Y - 16, 1))
+				height = math.min(contentHeight + gripHeight, math.max(viewport.Y - 2 * padY, 1))
+				local visibleGrip = math.min(gripHeight, height)
+				grip.Size = UDim2.new(1, 0, 0, visibleGrip)
+				scroll.Position = UDim2.fromOffset(0, visibleGrip)
+				scroll.Size = UDim2.new(1, 0, 1, -visibleGrip)
 				panel.Size = UDim2.fromOffset(width, height)
-				panel.CanvasSize = UDim2.fromOffset(0, contentHeight)
-				panel.Position = UDim2.fromOffset(
-					math.clamp(origin.X, 8, math.max(viewport.X - width - 8, 8)),
-					math.clamp(origin.Y, 8, math.max(viewport.Y - height - 8, 8))
+				scroll.CanvasSize = UDim2.fromOffset(0, contentHeight)
+				-- Offsets can quantize; retain fractional drag movement separately from the GUI.
+				renderedOrigin = Vector2.new(
+					math.clamp(origin.X, padX, math.max(viewport.X - width - padX, padX)),
+					math.clamp(origin.Y, padY, math.max(viewport.Y - height - padY, padY))
 				)
+				panel.Position = UDim2.fromOffset(renderedOrigin.X, renderedOrigin.Y)
 			end
 			fit(dockedSize.Y)
-			bQ.Parent = panel
-			stopRender = bN:_listen("Render", function()
+			bQ.Parent = scroll
+			local lastPointer
+			grip.InputBegan:Connect(function(input)
+				if not dragInput and canDrag() and isPressInput(input) then
+					dragInput = input
+					dragGeneration = bN._minimizeGeneration
+					lastPointer = Vector2.new(input.Position.X, input.Position.Y)
+					closeActivePopups()
+				end
+			end)
+			local stopChanged = bN:_listen("Changed", function(input)
+				if not dragInput then
+					return
+				end
+				if not canDrag() then
+					dragInput = nil
+					return
+				end
+				if dragInput.UserInputType == Enum.UserInputType.Touch then
+					if input ~= dragInput then
+						return
+					end
+				elseif input.UserInputType ~= Enum.UserInputType.MouseMovement then
+					return
+				end
+				local pointer = Vector2.new(input.Position.X, input.Position.Y)
+				local currentScale = math.max(bN.Scale.Scale, 0.05)
+				origin = renderedOrigin + (pointer - lastPointer) / currentScale
+				lastPointer = pointer
+				fit(bQ.AbsoluteSize.Y / currentScale)
+				origin = renderedOrigin
+			end)
+			local stopEnded = bN:_listen("Ended", function(input)
+				if input == dragInput or (dragInput and dragInput.UserInputType == Enum.UserInputType.MouseButton1
+					and input.UserInputType == Enum.UserInputType.MouseButton1) then
+					dragInput = nil
+				end
+			end)
+			local stopRender = bN:_listen("Render", function()
+				if not canDrag() then
+					dragInput = nil
+				end
 				fit(bQ.AbsoluteSize.Y / math.max(bN.Scale.Scale, 0.05))
 			end)
+			local focusConnection = ctx.Services.UserInputService.WindowFocusReleased:Connect(function()
+				dragInput = nil
+			end)
+			table.insert(bN._connections, focusConnection)
+			stopPopout = function()
+				stopRender()
+				stopChanged()
+				stopEnded()
+				focusConnection:Disconnect()
+				local index = table.find(bN._connections, focusConnection)
+				if index then
+					table.remove(bN._connections, index)
+				end
+			end
 			setIcon(actionIcon, "minimize-2")
 			bN._controlsDirty = true
 		end
@@ -9671,6 +9766,9 @@ return function(ctx)
 			end
 			bQ.Visible = bY
 			if panel then
+				if not bY then
+					dragInput = nil
+				end
 				panel.Visible = bY
 				placeholder.Visible = bY
 			end
@@ -12592,11 +12690,13 @@ return function(ctx)
 					tween(cZ, { ImageColor3 = Theme.Accent }, Motion.Quick)
 				end)
 				cJ.FocusLost:Connect(function(c_)
-					local cancelled = cancelPopupFocus
-					cancelPopupFocus = false
+					local blocked = cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp)
 					tween(cX, { Color = Theme.Stroke }, Motion.Base)
 					tween(cZ, { ImageColor3 = Theme.Muted }, Motion.Base)
-					if cancelled or cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+					if blocked or cancelPopupFocus then
+						if not blocked then
+							cancelPopupFocus = false
+						end
 						return
 					end
 					if c_ and cG.Visible and cP and cN[1] ~= nil then
@@ -12939,8 +13039,11 @@ return function(ctx)
 				end
 			end)
 			c2.FocusLost:Connect(function()
+				local blocked = cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp)
 				local cancelled = cellCancel
-				cellCancel = false
+				if not blocked then
+					cellCancel = false
+				end
 				tween(c1, { Color = Theme.Stroke }, Motion.Base)
 				local c4 = c3
 				c3 = nil
@@ -12950,7 +13053,7 @@ return function(ctx)
 					end
 					return
 				end
-				if cancelled or cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+				if blocked or cancelled then
 					cp:_redraw()
 					return
 				end
