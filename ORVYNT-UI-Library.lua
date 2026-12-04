@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.2.0"
+	Library.Version = "1.3.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -3963,6 +3963,63 @@ return function(ctx)
 	local setIcon = ctx.Icons.setIcon
 	local tween = ctx.UI.tween
 	local bindTheme = ctx.ThemeEngine.bindTheme
+	local parentLockState = setmetatable({}, { __mode = "k" })
+	local containerReason = setmetatable({}, { __mode = "k" })
+	local hideHooks = setmetatable({}, { __mode = "k" })
+
+	local function onHide(control, fn)
+		if not control or type(fn) ~= "function" then
+			return
+		end
+		local hooks = hideHooks[control]
+		if not hooks then
+			hooks = {}
+			hideHooks[control] = hooks
+		end
+		table.insert(hooks, fn)
+	end
+	local function hideControl(control)
+		if not control then
+			return
+		end
+		if type(control._onHide) == "function" then
+			control._onHide()
+		end
+		local hooks = hideHooks[control]
+		if hooks then
+			for _, fn in ipairs(hooks) do
+				fn()
+			end
+		end
+	end
+	local function getParentLockState(obj)
+		local entry = parentLockState[obj]
+		if entry and entry.locked then
+			return true, entry.reason
+		end
+		return false, nil
+	end
+	local function setParentLockState(obj, locked, reason)
+		if locked then
+			parentLockState[obj] = { locked = true, reason = reason }
+		else
+			parentLockState[obj] = nil
+		end
+	end
+	local function getContainerReason(container)
+		return containerReason[container]
+	end
+	local function setContainerReason(container, reason)
+		containerReason[container] = reason
+	end
+	local function setControlParentLock(control, locked, reason)
+		setParentLockState(control, locked, reason)
+		Library._refreshLock(control)
+		return control._premiumLocked == true
+	end
+	local function isDestroyed(control)
+		return control == nil or control._destroyed == true or (control._window ~= nil and control._window._destroyed == true)
+	end
 
 	local function normalizeOptions(m, n)
 		local o = {}
@@ -3997,9 +4054,10 @@ return function(ctx)
 			table.insert(n._items, p)
 		end
 		if o.Flag then
-			Library.Flags[o.Flag] = p
 			if s then
 				s:_flagCreated(o.Flag, p)
+			else
+				Library.Flags[o.Flag] = p
 			end
 		end
 		p._userVisible = o.Visible ~= false
@@ -4016,9 +4074,7 @@ return function(ctx)
 			end
 			p._userVisible = u
 			if not u then
-				if p._onHide then
-					p._onHide()
-				end
+				hideControl(p)
 				if p.Open and type(p.SetOpen) == "function" then
 					p:SetOpen(false)
 				end
@@ -4057,11 +4113,14 @@ return function(ctx)
 			p:SetDependsOn(o.DependsOn)
 		end
 		p._premium = o.Premium == true
-		p._locked = o.Locked == true or (n ~= nil and n._locked == true)
-		p._lockReason = o.LockReason
+		p._locked = o.Locked == true
+		p._lockReason = o.LockReason ~= nil and tostring(o.LockReason) or nil
 		p._onLockedClick = o.OnLockedClick
 		if p._premium then
 			table.insert(Library.PremiumControls, p)
+		end
+		if n and n._locked == true then
+			setParentLockState(p, true, getContainerReason(n) or n._lockReason)
 		end
 		function p:SetLocked(u, v)
 			p._locked = u == true
@@ -4095,6 +4154,7 @@ return function(ctx)
 				return
 			end
 			p._destroyed = true
+			hideControl(p)
 			if s and s._tipOwner == p then
 				s:_hideTooltip()
 			end
@@ -4108,8 +4168,8 @@ return function(ctx)
 					table.remove(n._items, u)
 				end
 			end
-			if o.Flag and Library.Flags[o.Flag] == p then
-				Library.Flags[o.Flag] = nil
+			if o.Flag then
+				ctx.Storage.removeFlag(s, o.Flag, p)
 			end
 			if p._premium then
 				local u = table.find(Library.PremiumControls, p)
@@ -4124,7 +4184,7 @@ return function(ctx)
 				q:Destroy()
 			end
 		end
-		if p._premium or p._locked then
+		if p._premium or p._locked or getParentLockState(p) then
 			Library._refreshLock(p)
 		end
 		return p
@@ -4205,9 +4265,7 @@ return function(ctx)
 		end
 		bx._dependHidden = by
 		if by then
-			if bx._onHide then
-				bx._onHide()
-			end
+			hideControl(bx)
 			if bx.Open and type(bx.SetOpen) == "function" then
 				bx:SetOpen(false)
 			end
@@ -4246,6 +4304,7 @@ return function(ctx)
 		end
 		Library._applyDepends(by, true)
 	end
+	local lockTextEditable, releaseTextFocus, unlockTextInput
 	function Library._setDisabled(bx, by, bz)
 		bx.Disabled = bz == true
 		if not by then
@@ -4257,12 +4316,14 @@ return function(ctx)
 		end
 		bx._covered = bA
 		if bA then
-			if bx._onHide then
-				bx._onHide()
-			end
+			lockTextEditable(bx)
+			hideControl(bx)
+			releaseTextFocus(bx)
 			if bx.Open and type(bx.SetOpen) == "function" then
 				bx:SetOpen(false)
 			end
+		else
+			unlockTextInput(bx)
 		end
 		local bB = bx._cover
 		if not bB then
@@ -4295,7 +4356,7 @@ return function(ctx)
 		else
 			tween(bB, { BackgroundTransparency = 1 }, Motion.Quick)
 			task.delay(0.16, function()
-				if bx._coverGeneration == bC then
+				if bx._coverGeneration == bC and not isDestroyed(bx) then
 					bB.Visible = false
 				end
 			end)
@@ -4312,7 +4373,7 @@ return function(ctx)
 			end
 		end
 	end
-	local function lockTextInput(control)
+	function lockTextEditable(control)
 		local frame = control._frame
 		if not frame then
 			return
@@ -4328,13 +4389,21 @@ return function(ctx)
 					saved[descendant] = descendant.TextEditable
 				end
 				descendant.TextEditable = false
-				if descendant:IsFocused() then
-					descendant:ReleaseFocus()
-				end
 			end
 		end)
 	end
-	local function unlockTextInput(control)
+	function releaseTextFocus(control)
+		local frame = control._frame
+		if not frame then
+			return
+		end
+		eachText(frame, function(descendant)
+			if descendant:IsA("TextBox") and descendant:IsFocused() then
+				descendant:ReleaseFocus()
+			end
+		end)
+	end
+	function unlockTextInput(control)
 		local saved = control._lockEditable
 		if not saved then
 			return
@@ -4347,6 +4416,14 @@ return function(ctx)
 		control._lockEditable = nil
 	end
 	function Library._lockReason(control)
+		local ownLocked = control._locked == true or (control._premium == true and Library.PremiumAccess ~= true)
+		local parentLocked, inheritedReason = getParentLockState(control)
+		if ownLocked then
+			return control._lockReason or inheritedReason or Library.PremiumLockReason or "Premium only"
+		end
+		if parentLocked then
+			return inheritedReason or control._lockReason or Library.PremiumLockReason or "Premium only"
+		end
 		return control._lockReason or Library.PremiumLockReason or "Premium only"
 	end
 	function Library._lockedClick(control)
@@ -4474,23 +4551,19 @@ return function(ctx)
 		if control._destroyed then
 			return
 		end
-		local locked = control._locked == true or (control._premium == true and Library.PremiumAccess ~= true)
+		local parentLocked = getParentLockState(control)
+		local locked = control._locked == true or parentLocked or (control._premium == true and Library.PremiumAccess ~= true)
 		if locked == (control._premiumLocked == true) then
 			return
 		end
 		control._premiumLocked = locked or nil
-		if locked then
-			if control._onHide then
-				control._onHide()
-			end
+		Library._setDisabled(control, control._frame, control.Disabled)
+		if locked and not control._frame then
+			hideControl(control)
 			if control.Open and type(control.SetOpen) == "function" then
 				control:SetOpen(false)
 			end
-			lockTextInput(control)
-		else
-			unlockTextInput(control)
 		end
-		Library._setDisabled(control, control._frame, control.Disabled)
 		Library._paintLock(control)
 	end
 	function Library:SetPremiumAccess(access, reason)
@@ -4532,6 +4605,9 @@ return function(ctx)
 			if bA then
 				return
 			end
+			if bC and (bC._premiumLocked or bC.Disabled or bC._dependDisabled or isDestroyed(bC)) then
+				return
+			end
 			if bE then
 				bG(false)
 				safeCall(bz)
@@ -4540,7 +4616,7 @@ return function(ctx)
 			bG(true)
 			local bH = bF
 			task.delay(tonumber(by.ConfirmTimeout) or 3, function()
-				if bE and bF == bH then
+				if bE and bF == bH and not isDestroyed(bC) then
 					bG(false)
 				end
 			end)
@@ -4558,6 +4634,9 @@ return function(ctx)
 				bG(false)
 			end
 		end
+		onHide(bC, function()
+			bC:Disarm()
+		end)
 		if bA then
 			local bI = bC._fillHost
 			local bJ = create(
@@ -4576,6 +4655,7 @@ return function(ctx)
 				bK += 1
 				tween(bJ, { Size = UDim2.fromScale(0, 1) }, Motion.Base, Enum.EasingStyle.Quint)
 			end
+			onHide(bC, bL)
 			local bM = bC._frame
 			bM.InputBegan:Connect(function(bN)
 				if
@@ -4584,7 +4664,7 @@ return function(ctx)
 				then
 					return
 				end
-				if bC.Disabled or bC._dependDisabled or bC._premiumLocked then
+				if bC.Disabled or bC._dependDisabled or bC._premiumLocked or isDestroyed(bC) then
 					return
 				end
 				bK += 1
@@ -4592,12 +4672,14 @@ return function(ctx)
 				bJ.Size = UDim2.fromScale(0, 1)
 				tween(bJ, { Size = UDim2.fromScale(1, 1) }, bA, Enum.EasingStyle.Linear)
 				task.delay(bA, function()
-					if bK == bO and not bC._destroyed then
+					if bK == bO and not isDestroyed(bC) and not bC.Disabled and not bC._dependDisabled and not bC._premiumLocked then
 						bK += 1
 						tween(bJ, { BackgroundTransparency = 0.45 }, Motion.Fast)
 						task.delay(0.12, function()
-							bJ.BackgroundTransparency = 0.7
-							tween(bJ, { Size = UDim2.fromScale(0, 1) }, Motion.Calm, Enum.EasingStyle.Quint)
+							if not isDestroyed(bC) then
+								bJ.BackgroundTransparency = 0.7
+								tween(bJ, { Size = UDim2.fromScale(0, 1) }, Motion.Calm, Enum.EasingStyle.Quint)
+							end
 						end)
 						safeCall(bz)
 					end
@@ -4619,6 +4701,14 @@ return function(ctx)
 	ctx.ControlBase = {
 		normalizeOptions = normalizeOptions,
 		registerControl = registerControl,
+		onHide = onHide,
+		hideControl = hideControl,
+		isDestroyed = isDestroyed,
+		getParentLockState = getParentLockState,
+		setParentLockState = setParentLockState,
+		getContainerReason = getContainerReason,
+		setContainerReason = setContainerReason,
+		setControlParentLock = setControlParentLock,
 	}
 end
 	end)()
@@ -4635,6 +4725,8 @@ return function(ctx)
 	local Assets = ctx.Assets
 	local normalizeOptions = ctx.ControlBase.normalizeOptions
 	local registerControl = ctx.ControlBase.registerControl
+	local onHide = ctx.ControlBase.onHide
+	local isDestroyed = ctx.ControlBase.isDestroyed
 	local Fonts = ctx.Fonts
 	local chevronIconName = ctx.Icons.chevronIconName
 	local setIcon = ctx.Icons.setIcon
@@ -4962,11 +5054,15 @@ return function(ctx)
 			tween(a_, { BackgroundTransparency = a4 }, Motion.Calm)
 			tween(a0, aW and { Transparency = 0.4 } or { Color = Theme.Stroke }, Motion.Calm)
 		end)
+		local control
 		aZ.MouseButton1Click:Connect(function()
+			if control and (control._premiumLocked or control.Disabled or control._dependDisabled) then
+				return
+			end
 			playRipple(a_)
 			safeCall(aV.Callback)
 		end)
-		return registerControl(aU, aV, {
+		control = registerControl(aU, aV, {
 			_title = a3,
 			_titleColor = a2,
 			_fillHost = a_,
@@ -4974,6 +5070,7 @@ return function(ctx)
 				a3.Text = a6
 			end,
 		}, aZ, "Button")
+		return control
 	end
 	function Container:Button(options)
 		options = normalizeOptions(options, { Title = "Name", Description = "Desc" })
@@ -5027,7 +5124,7 @@ return function(ctx)
 		createIcon(aX, chevronIconName, aV and Theme.AccentDark or Theme.Muted, UDim2.new(1, -30, 0.5, 0))
 		local control
 		aX.MouseButton1Click:Connect(function()
-			if control and control._premiumLocked then
+			if control and (control._premiumLocked or control.Disabled or control._dependDisabled) then
 				return
 			end
 			playRipple(aX)
@@ -5126,7 +5223,7 @@ return function(ctx)
 			if not a1 then
 				flashStroke(aW)
 			end
-			if not a3 then
+			if not a3 and not a_._premiumLocked then
 				safeCall(options.Callback, a2)
 			end
 		end
@@ -5135,7 +5232,7 @@ return function(ctx)
 		end
 		a0(false)
 		aV.MouseButton1Click:Connect(function()
-			if a_._premiumLocked then
+			if a_._premiumLocked or a_.Disabled or a_._dependDisabled then
 				return
 			end
 			a1 = true
@@ -5143,7 +5240,7 @@ return function(ctx)
 			a1 = false
 		end)
 		local a2 = registerControl(self, options, a_, aV, "Toggle")
-		if a_.Value then
+		if a_.Value and not a_._premiumLocked then
 			safeCall(options.Callback, true)
 		end
 		return a2
@@ -5255,17 +5352,29 @@ return function(ctx)
 			a9(false)
 		end)
 		task.defer(a9, true)
+		local control
+		local cancelEdit = false
 		a4.Focused:Connect(function()
+			if control and (control._premiumLocked or control.Disabled or control._dependDisabled or isDestroyed(control)) then
+				cancelEdit = true
+				pcall(function()
+					a4:ReleaseFocus()
+				end)
+				return
+			end
+			cancelEdit = false
 			a7 = true
 			tween(a2, { Color = Theme.StrokeHover }, Motion.Quick)
 			a9(false)
 		end)
-		local control
 		a4.FocusLost:Connect(function(bb)
+			local cancelled = cancelEdit
+			cancelEdit = false
 			a7 = false
 			tween(a2, { Color = Theme.Stroke }, Motion.Quick)
 			a9(false)
-			if control and control._premiumLocked then
+			if cancelled or (control and (control._premiumLocked or control.Disabled or control._dependDisabled or isDestroyed(control))) then
+				a4.Text = a5
 				return
 			end
 			if options.Numeric then
@@ -5278,6 +5387,7 @@ return function(ctx)
 				safeCall(options.Callback, bc, bb)
 				return
 			end
+			a5 = a4.Text
 			safeCall(options.Callback, a4.Text, bb)
 		end)
 		control = registerControl(self, options, {
@@ -5292,9 +5402,11 @@ return function(ctx)
 						a4.Text = a5
 						return
 					end
+				else
+					a5 = a4.Text
 				end
 				flashStroke(aW)
-				if not bd and a4.Text ~= be then
+				if not bd and a4.Text ~= be and not bb._premiumLocked then
 					safeCall(options.Callback, options.Numeric and a6 or a4.Text, false)
 				end
 			end,
@@ -5308,6 +5420,20 @@ return function(ctx)
 				return a5
 			end or nil,
 		}, aV, "Input")
+		onHide(control, function()
+			if a7 or a4:IsFocused() then
+				cancelEdit = true
+				a7 = false
+				tween(a2, { Color = Theme.Stroke }, Motion.Quick)
+				a9(false)
+				if a4:IsFocused() then
+					pcall(function()
+						a4:ReleaseFocus()
+					end)
+				end
+				a4.Text = a5
+			end
+		end)
 		return control
 	end
 	function Container:Stepper(options)
@@ -5326,7 +5452,13 @@ return function(ctx)
 		local a2 = options.Suffix or ""
 		local a3 = makeStepper(a_, a0, a1)
 		local a4 = getMetrics(self).Compact
-		local a5 = getMetrics(self).Chip
+		local tapMin = isTouch and 48 or 38
+		local a5 = math.max(getMetrics(self).Chip, tapMin)
+		local minCardH = a5 + (a4 and 4 or 8)
+		if aX < minCardH then
+			aX = minCardH
+			aV.Size = UDim2.new(1, 0, 0, aX)
+		end
 		local a6 = create(
 			"Frame",
 			{
@@ -5416,7 +5548,7 @@ return function(ctx)
 			if not bf then
 				flashStroke(aW)
 			end
-			if not bi then
+			if not bi and not bd._premiumLocked then
 				safeCall(options.Callback, bh)
 			end
 		end
@@ -5429,40 +5561,45 @@ return function(ctx)
 			bf = false
 			tween(a7, { Color = Theme.StrokeHover }, Motion.Fast)
 			task.delay(0.12, function()
-				tween(a7, { Color = Theme.Stroke }, Motion.Base)
+				if not isDestroyed(bd) then
+					tween(a7, { Color = Theme.Stroke }, Motion.Base)
+				end
 			end)
 		end
+		local bm = 0
+		local function cancelRepeat()
+			bm += 1
+		end
 		local function bi(bj, bk)
-			local bl = false
-			bj.InputBegan:Connect(function(bm)
-				if not isPressInput(bm) then
+			bj.InputBegan:Connect(function(bn)
+				if not isPressInput(bn) then
 					return
 				end
-				if bd._premiumLocked then
+				if bd._premiumLocked or bd.Disabled or bd._dependDisabled or isDestroyed(bd) then
 					return
 				end
-				bl = true
+				bm += 1
+				local bo = bm
 				bh(bk)
 				task.delay(0.4, function()
-					while bl do
+					while bm == bo and not isDestroyed(bd) and not bd._premiumLocked and not bd.Disabled and not bd._dependDisabled do
 						bh(bk)
 						task.wait(0.07)
 					end
 				end)
 			end)
-			bj.InputEnded:Connect(function(bm)
-				if isPressInput(bm) then
-					bl = false
+			bj.InputEnded:Connect(function(bn)
+				if isPressInput(bn) then
+					cancelRepeat()
 				end
 			end)
-			bj.MouseLeave:Connect(function()
-				bl = false
-			end)
+			bj.MouseLeave:Connect(cancelRepeat)
 		end
 		bi(a9, -1)
 		bi(bb, 1)
 		bg()
 		task.defer(bc, true)
+		onHide(bd, cancelRepeat)
 		return registerControl(self, options, bd, aV, "Stepper")
 	end
 	function Container:Progress(options)
@@ -5540,7 +5677,7 @@ return function(ctx)
 			end
 			a3.Value = a6
 			a5(0.35)
-			if not a7 then
+			if not a7 and not a3._premiumLocked then
 				safeCall(options.Callback, a6)
 			end
 		end
@@ -5576,6 +5713,8 @@ return function(ctx)
 	local Container = ctx.Container
 	local normalizeOptions = ctx.ControlBase.normalizeOptions
 	local registerControl = ctx.ControlBase.registerControl
+	local onHide = ctx.ControlBase.onHide
+	local isDestroyed = ctx.ControlBase.isDestroyed
 	local Fonts = ctx.Fonts
 	local setIcon = ctx.Icons.setIcon
 	local RunService = ctx.Services.RunService
@@ -5767,6 +5906,7 @@ return function(ctx)
 		)
 		local bh = { Value = math.clamp(options.Default or aV, aV, aW) }
 		local bi = false
+		local cancelEdit = false
 		a9.MouseEnter:Connect(function()
 			tween(a5, { Color = Theme.StrokeHover }, Motion.Fast)
 		end)
@@ -5776,6 +5916,10 @@ return function(ctx)
 			end
 		end)
 		a9.MouseButton1Click:Connect(function()
+			if bh._premiumLocked or bh.Disabled or bh._dependDisabled or isDestroyed(bh) then
+				return
+			end
+			cancelEdit = false
 			ba = true
 			a7.Text = aZ.format(bh.Value)
 			a6.Visible = false
@@ -5786,15 +5930,28 @@ return function(ctx)
 			a7:CaptureFocus()
 			task.defer(bb, false)
 		end)
+		a7.Focused:Connect(function()
+			if bh._premiumLocked or bh.Disabled or bh._dependDisabled or isDestroyed(bh) then
+				cancelEdit = true
+				pcall(function()
+					a7:ReleaseFocus()
+				end)
+				return
+			end
+			cancelEdit = false
+		end)
 		a7.FocusLost:Connect(function()
+			local cancelled = cancelEdit
+			cancelEdit = false
 			local bj = tonumber(a7.Text)
+			local blocked = cancelled or bh._premiumLocked or bh.Disabled or bh._dependDisabled or isDestroyed(bh)
 			ba = false
 			a7.Visible = false
 			a8.Visible = false
 			a6.Visible = true
 			a9.Visible = true
 			tween(a5, { Color = Theme.Stroke }, Motion.Base)
-			if bj then
+			if not blocked and bj then
 				bh:Set(bj)
 			end
 			bb(false)
@@ -5857,7 +6014,7 @@ return function(ctx)
 				bo()
 				flashStroke(a3)
 			end
-			if not bq then
+			if not bq and not bh._premiumLocked then
 				safeCall(options.Callback, bp)
 			end
 		end
@@ -5869,7 +6026,7 @@ return function(ctx)
 			bh:Set(aV + (aW - aV) * br)
 		end
 		bg.InputBegan:Connect(function(bq)
-			if isPressInput(bq) and not bh._premiumLocked then
+			if isPressInput(bq) and not bh._premiumLocked and not bh.Disabled and not bh._dependDisabled and not isDestroyed(bh) then
 				bi = true
 				bh.Dragging = true
 				tween(bf, { Size = UDim2.fromOffset(16, 16) }, Motion.Quick, Enum.EasingStyle.Back)
@@ -5888,9 +6045,35 @@ return function(ctx)
 				bh.Dragging = false
 				tween(bf, { Size = UDim2.fromOffset(12, 12) }, Motion.Base)
 				tween(be, { Size = UDim2.fromOffset(28, 28), ImageTransparency = 0.85 }, Motion.Base)
-				safeCall(options.OnRelease, bh.Value)
+				if not (bh._premiumLocked or bh.Disabled or bh._dependDisabled or isDestroyed(bh)) then
+					safeCall(options.OnRelease, bh.Value)
+				end
 			end
 		end, bh)
+		onHide(bh, function()
+			if bi then
+				bi = false
+				bh.Dragging = false
+				tween(bf, { Size = UDim2.fromOffset(12, 12) }, Motion.Base)
+				tween(be, { Size = UDim2.fromOffset(28, 28), ImageTransparency = 0.85 }, Motion.Base)
+			end
+			if ba or a7:IsFocused() then
+				cancelEdit = true
+				ba = false
+				a7.Visible = false
+				a8.Visible = false
+				a6.Visible = true
+				a9.Visible = true
+				tween(a5, { Color = Theme.Stroke }, Motion.Base)
+				if a7:IsFocused() then
+					pcall(function()
+						a7:ReleaseFocus()
+					end)
+				end
+				a7.Text = aZ.format(bh.Value)
+				bb(false)
+			end
+		end)
 		bh.Value = bj(bh.Value)
 		bm(0)
 		task.defer(bb, true)
@@ -6441,7 +6624,7 @@ return function(ctx)
 				bB.CanvasPosition = Vector2.new(0, math.max(0, (b7 - 2) * bJ) * bK())
 			end
 		end
-		local function b6(b7)
+		local function b6(b7, immediate)
 			if b7 == bD.Open then
 				return
 			end
@@ -6487,6 +6670,14 @@ return function(ctx)
 					bw:ReleaseFocus()
 				end
 				bX = false
+				if immediate then
+					bn.Visible = false
+					if b1 then
+						b1()
+						b1 = nil
+					end
+					return
+				end
 				tween(bn, { Size = UDim2.fromOffset(bW.X, 0) }, Motion.Base, Enum.EasingStyle.Quint)
 				tween(bo, { ImageTransparency = 1 }, Motion.Quick)
 				local b8 = b2
@@ -6506,12 +6697,14 @@ return function(ctx)
 				end)
 			end
 		end
-		bD._close = function()
-			b6(false)
+		bD._close = function(immediate)
+			b6(false, immediate)
 		end
 		local function b7()
 			bS(true)
-			safeCall(options.Callback, bP())
+			if not bD._premiumLocked then
+				safeCall(options.Callback, bP())
+			end
 		end
 		local function b8()
 			local b9 = create(
@@ -6629,7 +6822,7 @@ return function(ctx)
 				end
 			end)
 			b9.MouseButton1Click:Connect(function()
-				if bD._premiumLocked then
+				if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
 					return
 				end
 				local ci = cg.Option
@@ -6703,7 +6896,7 @@ return function(ctx)
 			end
 		end
 		bz.MouseButton1Click:Connect(function()
-			if bD._premiumLocked then
+			if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
 				return
 			end
 			for _, cb in ipairs(bH) do
@@ -6712,7 +6905,7 @@ return function(ctx)
 			b7()
 		end)
 		bA.MouseButton1Click:Connect(function()
-			if bD._premiumLocked then
+			if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
 				return
 			end
 			bE = {}
@@ -6729,7 +6922,7 @@ return function(ctx)
 			end
 			bS(bD.Open)
 			flashStroke(aY)
-			if not cb then
+			if not cb and not bD._premiumLocked then
 				safeCall(options.Callback, bP())
 			end
 		end
@@ -6758,7 +6951,7 @@ return function(ctx)
 			end
 			b9()
 			bS(false)
-			if not cd and not ca(ce, bP()) then
+			if not cd and not ca(ce, bP()) and not bD._premiumLocked then
 				safeCall(options.Callback, bP())
 			end
 		end
@@ -6807,7 +7000,7 @@ return function(ctx)
 			return aX:FindFirstAncestorWhichIsA("ScrollingFrame")
 		end)
 		a7.MouseButton1Click:Connect(function()
-			if bD._premiumLocked then
+			if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
 				return
 			end
 			if cb() then
@@ -6877,16 +7070,22 @@ return function(ctx)
 			options.Default = Enum.KeyCode[options.Default]
 		end
 		local a_ = getMetrics(self).Compact
-		-- The chip is a tap target, so it never drops below the enforced minimum. Resizing it
-		-- from TextBounds used to reset the height to the raw Chip metric, undoing the growth
-		-- enforceTapTarget applied at creation and leaving a 24px target.
-		local a0 = math.max(getMetrics(self).Chip, minTap)
+		-- The chip is a tap target, so it never drops below the scaled minimum (38 desktop /
+		-- 48 touch logical px stays >= 32 / 40 rendered px at 0.85 window scale). Resizing it
+		-- from TextBounds used to reset the height to the raw Chip metric.
+		local tapMin = isTouch and 48 or 38
+		local a0 = math.max(getMetrics(self).Chip, minTap, tapMin)
+		local minCardH = a0 + (a_ and 4 or 8)
+		if aX < minCardH then
+			aX = minCardH
+			aV.Size = UDim2.new(1, 0, 0, aX)
+		end
 		local a1 = create(
 			"TextButton",
 			{
 				AnchorPoint = Vector2.new(1, 0.5),
 				Position = UDim2.new(1, a_ and -14 or -10, 0.5, 0),
-				Size = UDim2.fromOffset(44, a0),
+				Size = UDim2.fromOffset(math.max(44, tapMin), a0),
 				BackgroundColor3 = Theme.Surface,
 				BorderSizePixel = 0,
 				Text = "",
@@ -6907,7 +7106,7 @@ return function(ctx)
 		})
 		local a4 = { Value = options.Default, Listening = false }
 		local function a5(a6)
-			local a7 = math.max(a3.TextBounds.X + 20, isTouch and 44 or 36)
+			local a7 = math.max(a3.TextBounds.X + 20, tapMin)
 			fitCardText(aY, aZ, a7 + (a_ and 24 or 20))
 			if a6 then
 				a1.Size = UDim2.fromOffset(a7, a0)
@@ -6931,18 +7130,21 @@ return function(ctx)
 			if not a9 then
 				flashStroke(aW)
 			end
-			if not a8 then
+			if not a8 and not a4._premiumLocked then
 				safeCall(options.OnChanged, a7)
 			end
 		end
 		a1.MouseButton1Click:Connect(function()
-			if a4._premiumLocked then
+			if a4._premiumLocked or a4.Disabled or a4._dependDisabled then
 				return
 			end
 			a4.Listening = not a4.Listening
 			a6()
 		end)
 		self.Window:_listen("Began", function(a7, a8)
+			if a4._premiumLocked or a4.Disabled or a4._dependDisabled then
+				return
+			end
 			if a7.UserInputType ~= Enum.UserInputType.Keyboard then
 				return
 			end
@@ -7195,7 +7397,7 @@ return function(ctx)
 		end
 		local function bq(br, bs)
 			bp(br)
-			if not bs then
+			if not bs and not bj._premiumLocked then
 				safeCall(aU.Callback, bj.Value)
 			end
 		end
@@ -7207,8 +7409,19 @@ return function(ctx)
 		function bj:Get()
 			return bj.Value
 		end
+		local cancelHex = false
+		local function cancelDrag()
+			if bn then
+				bn = nil
+				tween(a9, { Size = UDim2.fromOffset(14, 14) }, Motion.Calm, Enum.EasingStyle.Quint)
+				tween(bc, { Size = UDim2.fromOffset(16, 16) }, Motion.Calm, Enum.EasingStyle.Quint)
+			end
+		end
 		local function br(bs)
 			bj.Open = bs
+			if not bs then
+				cancelDrag()
+			end
 			tween(aW, { Size = UDim2.new(1, 0, 0, bs and (aY + aV) or aY) }, Motion.Slow, Enum.EasingStyle.Quint)
 			a3:Set(bs)
 			if bs then
@@ -7225,7 +7438,7 @@ return function(ctx)
 			br(bs == true)
 		end
 		a0.MouseButton1Click:Connect(function()
-			if bj._premiumLocked then
+			if bj._premiumLocked or bj.Disabled or bj._dependDisabled then
 				return
 			end
 			br(not bj.Open)
@@ -7240,14 +7453,14 @@ return function(ctx)
 			bq(0.04)
 		end
 		a5.InputBegan:Connect(function(bu)
-			if isPressInput(bu) and not bj._premiumLocked then
+			if isPressInput(bu) and not bj._premiumLocked and not bj.Disabled and not bj._dependDisabled then
 				bn = "sv"
 				tween(a9, { Size = UDim2.fromOffset(18, 18) }, Motion.Base, Enum.EasingStyle.Quint)
 				bs(getMousePosition())
 			end
 		end)
 		bb.InputBegan:Connect(function(bu)
-			if isPressInput(bu) and not bj._premiumLocked then
+			if isPressInput(bu) and not bj._premiumLocked and not bj.Disabled and not bj._dependDisabled then
 				bn = "hue"
 				tween(bc, { Size = UDim2.fromOffset(20, 20) }, Motion.Base, Enum.EasingStyle.Quint)
 				bt(getMousePosition())
@@ -7266,23 +7479,42 @@ return function(ctx)
 		end, bj)
 		self.Window:_listen("Ended", function(bu)
 			if bn and isPressInput(bu) then
-				bn = nil
-				tween(a9, { Size = UDim2.fromOffset(14, 14) }, Motion.Calm, Enum.EasingStyle.Quint)
-				tween(bc, { Size = UDim2.fromOffset(16, 16) }, Motion.Calm, Enum.EasingStyle.Quint)
+				cancelDrag()
 			end
 		end, bj)
 		bh.Focused:Connect(function()
+			if bj._premiumLocked or bj.Disabled or bj._dependDisabled or isDestroyed(bj) then
+				cancelHex = true
+				pcall(function()
+					bh:ReleaseFocus()
+				end)
+				return
+			end
+			cancelHex = false
 			tween(bf, { Color = Theme.StrokeHover }, Motion.Quick)
 		end)
 		bh.FocusLost:Connect(function()
+			local cancelled = cancelHex
+			cancelHex = false
 			tween(bf, { Color = Theme.Stroke }, Motion.Quick)
-			if bj._premiumLocked then
+			if cancelled or bj._premiumLocked or bj.Disabled or bj._dependDisabled or isDestroyed(bj) then
+				bh.Text = bo(bj.Value)
 				return
 			end
 			local bu, bv, bw = bh.Text:match("^%s*#?(%x%x)(%x%x)(%x%x)%s*$")
 			if bu then
 				bj:Set(Color3.fromRGB(tonumber(bu, 16), tonumber(bv, 16), tonumber(bw, 16)))
 			else
+				bh.Text = bo(bj.Value)
+			end
+		end)
+		onHide(bj, function()
+			cancelDrag()
+			if bh:IsFocused() then
+				cancelHex = true
+				pcall(function()
+					bh:ReleaseFocus()
+				end)
 				bh.Text = bo(bj.Value)
 			end
 		end)
@@ -7441,7 +7673,7 @@ return function(ctx)
 		end
 		local function bm(bn)
 			bc.Value = bj()
-			if not bn then
+			if not bn and not bc._premiumLocked then
 				safeCall(options.Callback, bj())
 			end
 		end
@@ -7608,7 +7840,7 @@ return function(ctx)
 			end
 		end
 		function bg(bs, bt)
-			if bf then
+			if bf or bc._premiumLocked or bc.Disabled or bc._dependDisabled or isDestroyed(bc) then
 				return
 			end
 			local bu = table.find(bd, bs)
@@ -7667,7 +7899,7 @@ return function(ctx)
 			end
 		end
 		function bh(bz)
-			if bf or #bd < 2 or bc._destroyed then
+			if bf or #bd < 2 or isDestroyed(bc) or bc._premiumLocked or bc.Disabled or bc._dependDisabled then
 				return
 			end
 			bf = bz
@@ -7687,7 +7919,7 @@ return function(ctx)
 			end
 			bv = aX:_listen("Render", by)
 		end
-		local function bz(bA)
+		local function bz(bA, revert)
 			local bB = bf
 			if not bB then
 				return
@@ -7702,6 +7934,9 @@ return function(ctx)
 				bw.ScrollingEnabled = true
 				bw = nil
 			end
+			if revert and bu then
+				bd = bu
+			end
 			tween(bB.Frame, { BackgroundColor3 = Theme.Surface }, Motion.Base)
 			tween(bB.Stroke, { Color = Theme.Stroke }, Motion.Calm)
 			tween(bB.Scale, { Scale = 1 }, Motion.Base)
@@ -7713,10 +7948,12 @@ return function(ctx)
 			end)
 			bk(false)
 			bl()
-			for bC, bD in ipairs(bd) do
-				if bu[bC] ~= bD then
-					bm(bA)
-					break
+			if not revert then
+				for bC, bD in ipairs(bd) do
+					if bu[bC] ~= bD then
+						bm(bA)
+						break
+					end
 				end
 			end
 		end
@@ -7728,14 +7965,18 @@ return function(ctx)
 		end, bc)
 		aX:_listen("Ended", function(bA)
 			if bf and isPressInput(bA) then
-				bz(false)
+				if bc._premiumLocked or bc.Disabled or bc._dependDisabled then
+					bz(true, true)
+				else
+					bz(false)
+				end
 			end
 		end, bc)
 		table.insert(bc._listeners, function()
-			bz(true)
+			bz(true, true)
 		end)
 		bc._onHide = function()
-			bz(false)
+			bz(true, true)
 		end
 		function bc:Set(bA, bB)
 			if type(bA) ~= "table" then
@@ -7805,6 +8046,12 @@ return function(ctx)
 	local Container = ctx.Container
 	local normalizeOptions = ctx.ControlBase.normalizeOptions
 	local registerControl = ctx.ControlBase.registerControl
+	local hideControl = ctx.ControlBase.hideControl
+	local getParentLockState = ctx.ControlBase.getParentLockState
+	local setParentLockState = ctx.ControlBase.setParentLockState
+	local getContainerReason = ctx.ControlBase.getContainerReason
+	local setContainerReason = ctx.ControlBase.setContainerReason
+	local setControlParentLock = ctx.ControlBase.setControlParentLock
 	local Fonts = ctx.Fonts
 	local setIcon = ctx.Icons.setIcon
 	local tintIcon = ctx.Icons.tintIcon
@@ -7818,6 +8065,7 @@ return function(ctx)
 	local columnStackWidth = ctx.UI.columnStackWidth
 	local create = ctx.UI.create
 	local createCard = ctx.UI.createCard
+	local createIcon = ctx.UI.createIcon
 	local createLabel = ctx.UI.createLabel
 	local createPillButton = ctx.UI.createPillButton
 	local createScrollPage = ctx.UI.createScrollPage
@@ -7828,6 +8076,34 @@ return function(ctx)
 	local makeTapGuard = ctx.UI.makeTapGuard
 	local safeCall = ctx.UI.safeCall
 	local tween = ctx.UI.tween
+	local function hideContainer(container)
+		if not container then
+			return
+		end
+		for _, item in ipairs(container._items or {}) do
+			hideControl(item)
+			if item.Open and type(item.SetOpen) == "function" then
+				item:SetOpen(false)
+			end
+		end
+		for _, box in ipairs(container._groupboxes or {}) do
+			local tabbox = rawget(box, "Tabbox")
+			local popped = (type(box.IsPoppedOut) == "function" and box:IsPoppedOut())
+				or (type(tabbox) == "table" and type(tabbox.IsPoppedOut) == "function" and tabbox:IsPoppedOut())
+			if box ~= container and not popped then
+				hideContainer(box)
+			end
+		end
+		for _, sub in ipairs(container._subTabs or {}) do
+			if sub ~= container then
+				hideContainer(sub)
+			end
+		end
+	end
+	local function setContainerParentLock(container, locked, reason)
+		setParentLockState(container, locked, reason)
+		return container:_applyLock()
+	end
 
 	function Container:_refreshEmpty()
 		local bK = self._empty
@@ -8034,10 +8310,12 @@ return function(ctx)
 			bN.Rebalance()
 		end
 		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = bP })
+		local popSize = isTouch and 48 or 38
+		local headerH = isTouch and 48 or 40
 		local bQ = create(
 			"TextButton",
 			{
-				Size = UDim2.new(1, 0, 0, 40),
+				Size = UDim2.new(1, 0, 0, headerH),
 				BackgroundColor3 = Theme.Surface3,
 				BorderSizePixel = 0,
 				Text = "",
@@ -8098,7 +8376,7 @@ return function(ctx)
 				{
 					AnchorPoint = Vector2.new(1, 0.5),
 					Position = UDim2.new(1, -34, 0.5, 0),
-					Size = UDim2.fromOffset(24, 24),
+					Size = UDim2.fromOffset(popSize, popSize),
 					BackgroundColor3 = Theme.Surface2,
 					BackgroundTransparency = 1,
 					BorderSizePixel = 0,
@@ -8125,9 +8403,10 @@ return function(ctx)
 			)
 			setIcon(bW, "picture-in-picture-2")
 		end
+		local rightReserve = bU and (34 + popSize + 8) or 40
 		local bX = createLabel({
 			Position = UDim2.fromOffset(bS, 0),
-			Size = UDim2.new(1, -(bS + (bU and 66 or 40)), 1, 0),
+			Size = UDim2.new(1, -(bS + rightReserve), 1, 0),
 			Text = bK.Name or "Groupbox",
 			TextSize = Type.Body,
 			FontFace = Fonts.Bold,
@@ -8175,18 +8454,21 @@ return function(ctx)
 		)
 		table.insert(self._groupboxes, b0)
 		local lockBadge = Library._createLockBadge(bQ, 18, 76)
-		lockBadge.Position = UDim2.new(1, -(bU and 66 or 40), 0.5, 0)
+		lockBadge.Position = UDim2.new(1, -rightReserve, 0.5, 0)
 		lockBadge.ZIndex = 3
 		b0._lockBadge = lockBadge
 		b0._lockTitle = bX
-		b0._lockTitleBase = bS + (bU and 66 or 40)
+		b0._lockTitleBase = bS + rightReserve
 		b0._premium = bK.Premium == true
 		b0._lockedExplicit = bK.Locked == true
-		b0._lockReason = bK.LockReason
+		b0._lockReason = bK.LockReason ~= nil and tostring(bK.LockReason) or nil
 		if b0._premium then
 			table.insert(Library.PremiumControls, b0)
 		end
-		if b0._premium or b0._lockedExplicit then
+		if self._locked then
+			setParentLockState(b0, true, getContainerReason(self) or self._lockReason)
+		end
+		if b0._premium or b0._lockedExplicit or self._locked then
 			b0:_applyLock()
 		end
 		if type(b0.Name) == "string" and string.lower(b0.Name:match("^%s*(.-)%s*$")) == "menu" then
@@ -8235,14 +8517,7 @@ return function(ctx)
 			local b6 = b2
 			local b7 = b5 and Motion.Instant or Motion.Slow
 			if b4 then
-				for _, b9 in ipairs(b0._items) do
-					if b9._onHide then
-						b9._onHide()
-					end
-					if b9.Open and type(b9.SetOpen) == "function" then
-						b9:SetOpen(false)
-					end
-				end
+				hideContainer(b0)
 			end
 			bM._controlsDirty = true
 			local b8 = bM.Scale.Scale
@@ -8320,14 +8595,7 @@ return function(ctx)
 			return Vector2.new(cw, cx)
 		end
 		local function cr()
-			for _, ct in ipairs(b0._items) do
-				if ct._onHide then
-					ct._onHide()
-				end
-				if ct.Open and type(ct.SetOpen) == "function" then
-					ct:SetOpen(false)
-				end
-			end
+			hideContainer(b0)
 		end
 		local function cs(ct)
 			if bW then
@@ -8372,7 +8640,7 @@ return function(ctx)
 			addCorner(cb, UDim.new(0, Radius.Large))
 			addStroke(cb, Theme.Stroke, 1).Transparency = 0.3
 			local cD = createLabel({
-				Size = UDim2.new(1, -24, 0, 40),
+				Size = UDim2.new(1, -24, 0, headerH),
 				Position = UDim2.fromOffset(12, 0),
 				Text = Library._rich(b0.Name) .. '<font transparency="0.4">  \u{b7}  popped out, click to dock</font>',
 				TextSize = Type.Caption,
@@ -8395,7 +8663,7 @@ return function(ctx)
 					b0:Dock()
 				end
 			end)
-			tween(cb, { Size = UDim2.new(1, 0, 0, 40) }, Motion.Enter, Enum.EasingStyle.Quint)
+			tween(cb, { Size = UDim2.new(1, 0, 0, headerH) }, Motion.Enter, Enum.EasingStyle.Quint)
 			tween(cD, { TextTransparency = 0 }, Motion.Slow)
 			cb.Visible = bP.Visible
 			b8 = create(
@@ -8807,14 +9075,7 @@ return function(ctx)
 			end
 			b0._userVisible = cw
 			if not cw then
-				for _, cy in ipairs(b0._items) do
-					if cy._onHide then
-						cy._onHide()
-					end
-					if cy.Open and type(cy.SetOpen) == "function" then
-						cy:SetOpen(false)
-					end
-				end
+				hideContainer(b0)
 			end
 			bP.Visible = cw
 			bM._controlsDirty = true
@@ -8867,16 +9128,26 @@ return function(ctx)
 		end
 	end
 	function Container:_applyLock()
-		local locked = self._lockedExplicit == true or (self._premium == true and Library.PremiumAccess ~= true)
+		local ownLocked = self._lockedExplicit == true or (self._premium == true and Library.PremiumAccess ~= true)
+		local parentLocked, parentReason = getParentLockState(self)
+		local locked = ownLocked or parentLocked
+		local inheritedReason = nil
+		if locked then
+			inheritedReason = ownLocked and (self._lockReason or parentReason) or (parentReason or self._lockReason)
+		end
 		self._locked = locked or nil
+		setContainerReason(self, locked and inheritedReason or nil)
 		for _, item in ipairs(self._items or {}) do
-			if type(item.SetLocked) == "function" then
-				item:SetLocked(locked, self._lockReason)
-			end
+			setControlParentLock(item, locked, inheritedReason)
 		end
 		for _, box in ipairs(self._groupboxes or {}) do
-			if box ~= self and type(box.SetLocked) == "function" then
-				box:SetLocked(locked, self._lockReason)
+			if box ~= self then
+				setContainerParentLock(box, locked, inheritedReason)
+			end
+		end
+		for _, sub in ipairs(self._subTabs or {}) do
+			if sub ~= self then
+				setContainerParentLock(sub, locked, inheritedReason)
 			end
 		end
 		Library._refreshGroupLock(self)
@@ -8935,6 +9206,17 @@ return function(ctx)
 			bP = bO.Counts[1] <= bO.Counts[2] and 1 or 2
 		end
 		bO.Counts[bP] += 1
+		local popEnabled = bL.PopOut ~= false
+		local lane = bP == 1 and bO.Left or bO.Right
+		-- Keep the UIListLayout child in place, including ties with adjacent Groupboxes.
+		local slot = popEnabled and create("Frame", {
+			Name = "TabboxSlot",
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			LayoutOrder = bO.Counts[bP],
+			Parent = lane,
+		}) or nil
 		local bQ = create(
 			"Frame",
 			{
@@ -8943,7 +9225,7 @@ return function(ctx)
 				BackgroundColor3 = Theme.Surface2,
 				BorderSizePixel = 0,
 				LayoutOrder = bO.Counts[bP],
-				Parent = bP == 1 and bO.Left or bO.Right,
+				Parent = slot or lane,
 			}
 		)
 		bQ:SetAttribute("NoDrag", true)
@@ -8966,7 +9248,14 @@ return function(ctx)
 				Parent = bR,
 			}
 		)
-		local bS = create("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 2, Parent = bR })
+		local actionWidth = isTouch and 40 or 32
+		local bS = create("Frame", {
+			Size = UDim2.new(1, popEnabled and -actionWidth or 0, 1, 0),
+			BackgroundTransparency = 1,
+			ClipsDescendants = popEnabled,
+			ZIndex = 2,
+			Parent = bR,
+		})
 		create(
 			"UIListLayout",
 			{ FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Parent = bS }
@@ -8996,14 +9285,134 @@ return function(ctx)
 			_userVisible = bL.Visible ~= false,
 		}
 		local function bV(bW)
-			for _, bY in ipairs(bW._items) do
-				if bY._onHide then
-					bY._onHide()
-				end
-				if bY.Open and type(bY.SetOpen) == "function" then
-					bY:SetOpen(false)
-				end
+			hideContainer(bW)
+		end
+		local panel, placeholder, stopRender
+		local actionIcon
+		local function closeActivePopups()
+			if bU.Current then
+				bV(bU.Current)
 			end
+			bN:_closePopups()
+		end
+		local function removePopout()
+			if stopRender then
+				stopRender()
+			end
+			local index = table.find(bN._popPanels, panel)
+			if index then
+				table.remove(bN._popPanels, index)
+			end
+			placeholder:Destroy()
+			panel:Destroy()
+			panel, placeholder, stopRender = nil, nil, nil
+		end
+		function bU:IsPoppedOut()
+			return panel ~= nil
+		end
+		function bU:PopOut()
+			if not popEnabled or panel or not bQ.Parent or not bU._userVisible or bU._destroyed or bN._destroyed then
+				return
+			end
+			closeActivePopups()
+			local layer = bN:_popoutLayer()
+			local scale = math.max(bN.Scale.Scale, 0.05)
+			local origin = (bQ.AbsolutePosition - layer.AbsolutePosition) / scale + Vector2.new(22, -14)
+			local dockedSize = bQ.AbsoluteSize / scale
+			placeholder = create("TextButton", {
+				Name = "TabboxDock",
+				Size = UDim2.new(1, 0, 0, 40),
+				BackgroundColor3 = Theme.Surface2,
+				BackgroundTransparency = 0.6,
+				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = "",
+				LayoutOrder = bQ.LayoutOrder,
+				Parent = bQ.Parent,
+			})
+			placeholder:SetAttribute("NoDrag", true)
+			addCorner(placeholder, UDim.new(0, Radius.Large))
+			addStroke(placeholder, Theme.Stroke, 1).Transparency = 0.3
+			createLabel({
+				Size = UDim2.new(1, -24, 1, 0),
+				Position = UDim2.fromOffset(12, 0),
+				Text = "Popped out · Dock",
+				TextSize = Type.Caption,
+				FontFace = Fonts.Regular,
+				TextColor3 = Theme.Muted,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				Parent = placeholder,
+			})
+			placeholder.Activated:Connect(function()
+				bU:Dock()
+			end)
+			panel = create("ScrollingFrame", {
+				Name = "TabboxPopOut",
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				CanvasSize = UDim2.new(),
+				ScrollingDirection = Enum.ScrollingDirection.Y,
+				ScrollBarThickness = 3,
+				ScrollBarImageColor3 = Theme.Muted,
+				VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+				ElasticBehavior = Enum.ElasticBehavior.Never,
+				ZIndex = 1,
+				Parent = layer,
+			})
+			panel:SetAttribute("NoDrag", true)
+			table.insert(bN._popPanels, panel)
+			local function fit(height)
+				local viewport = bN.Gui.AbsoluteSize / math.max(bN.Scale.Scale, 0.05)
+				local width = math.min(math.max(dockedSize.X, 1), math.max(viewport.X - 16, 1))
+				local contentHeight = math.max(height, 40)
+				height = math.min(contentHeight, math.max(viewport.Y - 16, 1))
+				panel.Size = UDim2.fromOffset(width, height)
+				panel.CanvasSize = UDim2.fromOffset(0, contentHeight)
+				panel.Position = UDim2.fromOffset(
+					math.clamp(origin.X, 8, math.max(viewport.X - width - 8, 8)),
+					math.clamp(origin.Y, 8, math.max(viewport.Y - height - 8, 8))
+				)
+			end
+			fit(dockedSize.Y)
+			bQ.Parent = panel
+			stopRender = bN:_listen("Render", function()
+				fit(bQ.AbsoluteSize.Y / math.max(bN.Scale.Scale, 0.05))
+			end)
+			setIcon(actionIcon, "minimize-2")
+			bN._controlsDirty = true
+		end
+		function bU:Dock()
+			if not panel or bU._destroyed or bN._destroyed then
+				return
+			end
+			closeActivePopups()
+			bQ.LayoutOrder = placeholder.LayoutOrder
+			bQ.Parent = placeholder.Parent
+			removePopout()
+			setIcon(actionIcon, "picture-in-picture-2")
+			bN._controlsDirty = true
+		end
+		if popEnabled then
+			local action = create("ImageButton", {
+				Name = "ToggleTabboxPopOut",
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.fromScale(1, 0.5),
+				Size = UDim2.fromOffset(actionWidth, 40),
+				BackgroundTransparency = 1,
+				ZIndex = 3,
+				Parent = bR,
+			})
+			action:SetAttribute("NoDrag", true)
+			local iconFrame
+			iconFrame, actionIcon = createIcon(action, "picture-in-picture-2", Theme.Muted, UDim2.fromScale(0.5, 0.5))
+			iconFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+			action.Activated:Connect(function()
+				if bU:IsPoppedOut() then
+					bU:Dock()
+				else
+					bU:PopOut()
+				end
+			end)
 		end
 		local function bW()
 			local bX = math.max(#bU.Tabs, 1)
@@ -9226,6 +9635,9 @@ return function(ctx)
 			end)
 			table.insert(bU.Tabs, b7)
 			table.insert(bM._groupboxes, b7)
+			if bM._locked then
+				setContainerParentLock(b7, true, getContainerReason(bM) or bM._lockReason)
+			end
 			bW()
 			if not bU.Current then
 				bU:SelectTab(b7)
@@ -9258,12 +9670,28 @@ return function(ctx)
 				bU.Current._userVisible = bY
 			end
 			bQ.Visible = bY
+			if panel then
+				panel.Visible = bY
+				placeholder.Visible = bY
+			end
+			if slot then
+				slot.Visible = bY
+			end
 			bN._controlsDirty = true
 		end
 		if not bU._userVisible then
 			bQ.Visible = false
+			if slot then
+				slot.Visible = false
+			end
 		end
 		function bU:Destroy()
+			if bU._destroyed then
+				return
+			end
+			if panel then
+				closeActivePopups()
+			end
 			for bY = #bU.Tabs, 1, -1 do
 				bU.Tabs[bY]:Destroy()
 			end
@@ -9271,6 +9699,12 @@ return function(ctx)
 			bU._destroyed = true
 			bN._controlsDirty = true
 			bQ:Destroy()
+			if panel then
+				removePopout()
+			end
+			if slot then
+				slot:Destroy()
+			end
 		end
 		for _, bZ in ipairs(bL.Tabs or {}) do
 			bU:AddTab(bZ)
@@ -9323,6 +9757,9 @@ return function(ctx)
 					0
 				) },
 				function()
+					if bT._premiumLocked or bT.Disabled or bT._dependDisabled then
+						return
+					end
 					safeCall(bW.Callback)
 				end
 			)
@@ -9575,6 +10012,9 @@ return function(ctx)
 			self:SelectSubTab(b0)
 		end)
 		table.insert(self._subTabs, b0)
+		if self._locked then
+			setContainerParentLock(b0, true, getContainerReason(self) or self._lockReason)
+		end
 		if b_ == 1 then
 			self:SelectSubTab(b0, true)
 		end
@@ -9600,6 +10040,9 @@ return function(ctx)
 		end
 		self.Window:_resetSearch()
 		self.Window:_closePopups()
+		if bZ then
+			hideContainer(bZ)
+		end
 		self.CurrentSubTab = bX
 		local b_ = self._sub
 		finishOutTransition(b_)
@@ -10082,6 +10525,10 @@ return function(ctx)
 			end
 			if not ctx.Storage.isValidConfigName(b4) then
 				bW(false, "Invalid name", 'Names cannot contain \\ / : * ? " < > |')
+				return
+			end
+			if bR:ConfigExists(b4) then
+				bW(false, "Name taken", "Select the existing config and use Save to overwrite it")
 				return
 			end
 			local b5, b6 = bR:SaveConfig(b4)
@@ -10592,6 +11039,10 @@ return function(ctx)
 				cc(false, "Name taken", ci .. " is a built-in preset")
 				return
 			end
+			if ctx.Storage.themeExists(bT, ci) then
+				cc(false, "Name taken", "Select the existing theme and use Save to overwrite it")
+				return
+			end
 			local cj, ck = bT:SaveTheme(ci)
 			bU:Refresh()
 			if cj then
@@ -10779,7 +11230,6 @@ return function(ctx)
 				end
 				cd()
 			end
-			Library.Flags[ci] = cj
 			bT:_flagCreated(ci, cj)
 		end
 		bT._workspaceListeners = bT._workspaceListeners or {}
@@ -10811,6 +11261,8 @@ return function(ctx)
 	local Container = ctx.Container
 	local normalizeOptions = ctx.ControlBase.normalizeOptions
 	local registerControl = ctx.ControlBase.registerControl
+	local onHide = ctx.ControlBase.onHide
+	local isDestroyed = ctx.ControlBase.isDestroyed
 	local Fonts = ctx.Fonts
 	local setIcon = ctx.Icons.setIcon
 	local Library = ctx.Library
@@ -11462,6 +11914,10 @@ return function(ctx)
 				if cj._userVisible == false then
 					return false
 				end
+				local tabbox = rawget(cj, "Tabbox")
+				if tabbox and tabbox.IsPoppedOut and tabbox:IsPoppedOut() then
+					return tabbox.Current == cj and tabbox:IsVisible() and not bX._popoutModal
+				end
 				cj = cj.Parent
 			end
 			if cj._isSubTab then
@@ -12048,10 +12504,12 @@ return function(ctx)
 		end
 		local cG, cH, cI, cJ, cK, cL
 		local cM, cN, cO, cP, cQ = {}, {}, nil, nil, nil
+		local cancelPopupFocus = false
 		local function cR()
 			if cG then
 				cG.Visible = false
 				if cJ:IsFocused() then
+					cancelPopupFocus = true
 					cJ:ReleaseFocus()
 				end
 			end
@@ -12081,6 +12539,9 @@ return function(ctx)
 			cG.Position = UDim2.fromOffset(math.clamp(cV.X, 8, math.max(cX.X - cY - 8, 8)), c_)
 		end
 		local function cT(cU, cV, cW)
+			if cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+				return
+			end
 			if bW._closePopup and bW._closePopup ~= cR then
 				bW._closePopup()
 			end
@@ -12126,12 +12587,18 @@ return function(ctx)
 					}
 				)
 				cJ.Focused:Connect(function()
+					cancelPopupFocus = false
 					tween(cX, { Color = Theme.StrokeHover }, Motion.Quick)
 					tween(cZ, { ImageColor3 = Theme.Accent }, Motion.Quick)
 				end)
 				cJ.FocusLost:Connect(function(c_)
+					local cancelled = cancelPopupFocus
+					cancelPopupFocus = false
 					tween(cX, { Color = Theme.Stroke }, Motion.Base)
 					tween(cZ, { ImageColor3 = Theme.Muted }, Motion.Base)
+					if cancelled or cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+						return
+					end
 					if c_ and cG.Visible and cP and cN[1] ~= nil then
 						cP(cN[1])
 					end
@@ -12186,6 +12653,9 @@ return function(ctx)
 			end
 			cP = function(cX)
 				cR()
+				if cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+					return
+				end
 				if cA(cV, cW) ~= cX then
 					cE(cV, cW, cX)
 					cp:_edited()
@@ -12243,6 +12713,10 @@ return function(ctx)
 					tween(c8, { BackgroundTransparency = c7.Selected and 0.4 or 1 }, Motion.Base)
 				end)
 				c8.MouseButton1Click:Connect(function()
+					if cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+						cR()
+						return
+					end
 					if c7.Option ~= nil and cP then
 						cP(c7.Option)
 					end
@@ -12375,6 +12849,9 @@ return function(ctx)
 				)
 				addCorner(c2, UDim.new(1, 0))
 				c1.MouseButton1Click:Connect(function()
+					if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+						return
+					end
 					local c3 = cW.Data
 					if c3 then
 						cE(c3, cX, cA(c3, cX) ~= true)
@@ -12409,6 +12886,9 @@ return function(ctx)
 				)
 				setIcon(c2, "chevron-down")
 				c0.MouseButton1Click:Connect(function()
+					if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+						return
+					end
 					if cW.Data then
 						if cI == c_ and cG and cG.Visible then
 							cR()
@@ -12440,7 +12920,17 @@ return function(ctx)
 				}
 			)
 			local c3 = nil
+			local cellCancel = false
 			c2.Focused:Connect(function()
+				if cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+					cellCancel = true
+					c3 = nil
+					pcall(function()
+						c2:ReleaseFocus()
+					end)
+					return
+				end
+				cellCancel = false
 				tween(c1, { Color = Theme.Accent }, Motion.Quick)
 				c3 = cW.Data
 				if c3 then
@@ -12449,10 +12939,19 @@ return function(ctx)
 				end
 			end)
 			c2.FocusLost:Connect(function()
+				local cancelled = cellCancel
+				cellCancel = false
 				tween(c1, { Color = Theme.Stroke }, Motion.Base)
 				local c4 = c3
 				c3 = nil
 				if not c4 then
+					if cancelled then
+						cp:_redraw()
+					end
+					return
+				end
+				if cancelled or cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+					cp:_redraw()
 					return
 				end
 				local c5 = c2.Text
@@ -12474,7 +12973,22 @@ return function(ctx)
 					cp:_redraw()
 				end
 			end)
-			return { Kind = "Input", Input = c2, Numeric = c_ }
+			return {
+				Kind = "Input",
+				Input = c2,
+				Numeric = c_,
+				Cancel = function()
+					if c3 ~= nil or c2:IsFocused() then
+						cellCancel = true
+						c3 = nil
+						if c2:IsFocused() then
+							pcall(function()
+								c2:ReleaseFocus()
+							end)
+						end
+					end
+				end,
+			}
 		end
 		local function cW(cX, cY)
 			local cZ = create(
@@ -12498,6 +13012,9 @@ return function(ctx)
 				tween(cZ, { ImageColor3 = Theme.Muted }, Motion.Base)
 			end)
 			cZ.MouseButton1Click:Connect(function()
+				if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+					return
+				end
 				local c_ = cX.Index
 				if c_ and cX.Data and cp.Rows[c_] == cX.Data then
 					table.remove(cp.Rows, c_)
@@ -12629,6 +13146,9 @@ return function(ctx)
 				)
 			end)
 			cZ.MouseButton1Click:Connect(function()
+				if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+					return
+				end
 				if c1.Data and c2() then
 					safeCall(options.Callback, c1.Data, c1.Index)
 				end
@@ -12895,7 +13415,7 @@ return function(ctx)
 			return nil
 		end
 		local function c2()
-			if ca then
+			if ca and not cp._premiumLocked then
 				safeCall(options.OnChanged, cp.Rows)
 			end
 		end
@@ -13022,6 +13542,9 @@ return function(ctx)
 		end
 		if co then
 			co.MouseButton1Click:Connect(function()
+				if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+					return
+				end
 				if ci then
 					ci.Text = ""
 				end
@@ -13052,6 +13575,30 @@ return function(ctx)
 			end
 		end
 		bindTheme(ck, c_)
+		onHide(cp, function()
+			cR()
+			for _, rowView in ipairs(ct) do
+				for _, cell in ipairs(rowView.Cells) do
+					if cell.Editor and cell.Editor.Cancel then
+						cell.Editor.Cancel()
+					end
+				end
+			end
+			if ci and ci:IsFocused() then
+				pcall(function()
+					ci:ReleaseFocus()
+				end)
+			end
+			cp:_redraw()
+		end)
+		cp._listeners = cp._listeners or {}
+		table.insert(cp._listeners, function()
+			cR()
+			if cG then
+				cG:Destroy()
+				cG = nil
+			end
+		end)
 		return registerControl(self, options, cp, ce, "Table")
 	end
 	function Container:Log(options)
@@ -13349,9 +13896,11 @@ return function(ctx)
 			Library:SetCornerRadius(options.CornerRadius, true)
 		end
 		local function bb(bc)
+			local bd = bc == "Began" or bc == "Changed"
 			return function(...)
 				for _, be in ipairs(a7._inputListeners[bc]) do
-					if not (be.owner and be.owner._premiumLocked) then
+					local bf = be.owner
+					if not (bd and bf and (bf._premiumLocked or bf.Disabled or bf._dependDisabled)) then
 						be.fn(...)
 					end
 				end
@@ -13604,8 +14153,8 @@ return function(ctx)
 			"TextButton",
 			{
 				AnchorPoint = Vector2.new(1, 0),
-				Position = UDim2.new(1, -14, 0, 14),
-				Size = UDim2.fromOffset(34, 34),
+				Position = UDim2.new(1, isTouch and -8 or -14, 0, isTouch and 7 or 12),
+				Size = isTouch and UDim2.fromOffset(48, 48) or UDim2.fromOffset(38, 38),
 				BackgroundColor3 = Theme.Surface2,
 				BackgroundTransparency = 1,
 				Text = "",
@@ -13707,7 +14256,6 @@ return function(ctx)
 				end
 			end
 			local bA = type(options.SaveSize) == "string" and options.SaveSize or "__WindowSize"
-			Library.Flags[bA] = bz
 			a7:_flagCreated(bA, bz)
 		end
 		table.insert(
@@ -14556,6 +15104,7 @@ return function(ctx)
 			tween(b0, { CanvasPosition = b2 and Vector2.new(0, cd) or Vector2.new(cd, 0) }, Motion.Slow, Enum.EasingStyle.Quint)
 		end
 		local ca = {}
+		local verticalHitSize = isTouch and 48 or 38
 		for _, cc in ipairs({ -1, 1 }) do
 			local cd = cc > 0
 			local ce = create(
@@ -14563,7 +15112,7 @@ return function(ctx)
 				{
 					AnchorPoint = b2 and Vector2.new(0, cd and 1 or 0) or Vector2.new(cd and 1 or 0, 0),
 					Position = b2 and UDim2.fromScale(0, cd and 1 or 0) or UDim2.fromScale(cd and 1 or 0, 0),
-					Size = b2 and UDim2.new(1, 0, 0, 34) or UDim2.new(0, 48, 1, 0),
+					Size = b2 and UDim2.new(1, 0, 0, verticalHitSize + 5) or UDim2.new(0, 48, 1, 0),
 					BackgroundColor3 = b3,
 					BackgroundTransparency = 1,
 					BorderSizePixel = 0,
@@ -14583,14 +15132,14 @@ return function(ctx)
 					Parent = ce,
 				}
 			)
-			local cf = b2 and UDim2.new(0.5, 0, cd and 1 or 0, cd and -5 or 5)
+			local cf = b2 and UDim2.new(1, -8, cd and 1 or 0, cd and -5 or 5)
 				or UDim2.new(cd and 1 or 0, cd and -2 or 2, 0.5, 0)
 			local cg = create(
 				"TextButton",
 				{
-					AnchorPoint = b2 and Vector2.new(0.5, cd and 1 or 0) or Vector2.new(cd and 1 or 0, 0.5),
+					AnchorPoint = b2 and Vector2.new(1, cd and 1 or 0) or Vector2.new(cd and 1 or 0, 0.5),
 					Position = cf,
-					Size = UDim2.fromOffset(0, 20),
+					Size = b2 and UDim2.fromOffset(verticalHitSize, verticalHitSize) or UDim2.fromOffset(0, 20),
 					AutomaticSize = Enum.AutomaticSize.X,
 					BackgroundColor3 = Theme.Surface3,
 					BackgroundTransparency = 1,
@@ -14609,6 +15158,7 @@ return function(ctx)
 				"UIListLayout",
 				{
 					FillDirection = Enum.FillDirection.Horizontal,
+					HorizontalAlignment = Enum.HorizontalAlignment.Center,
 					VerticalAlignment = Enum.VerticalAlignment.Center,
 					SortOrder = Enum.SortOrder.LayoutOrder,
 					Padding = UDim.new(0, 3),
@@ -14756,9 +15306,9 @@ return function(ctx)
 		end
 		tween(b0, { CanvasPosition = Vector2.new(0, math.max(0, b6)) }, Motion.Slow, Enum.EasingStyle.Quint)
 	end
-	function Window:_closePopups()
+	function Window:_closePopups(immediate)
 		if self._closePopup then
-			self._closePopup()
+			self._closePopup(immediate)
 		end
 	end
 	function Window:_popoutLayer()
@@ -14767,7 +15317,14 @@ return function(ctx)
 		end
 		local b_ = create(
 			"Frame",
-			{ Name = "PopOuts", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 20, Parent = self.Gui }
+			{
+				Name = "PopOuts",
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Visible = self.Open == true and not self._destroyed and not self._popoutModal,
+				ZIndex = 20,
+				Parent = self.Gui,
+			}
 		)
 		local b0 = create("UIScale", { Parent = b_ })
 		self._popLayer = b_
@@ -14778,7 +15335,7 @@ return function(ctx)
 				b0.Scale = b1
 				b_.Size = UDim2.fromScale(1 / b1, 1 / b1)
 			end
-			b_.Visible = self.Open == true and not self._destroyed
+			b_.Visible = self.Open == true and not self._destroyed and not self._popoutModal
 		end)
 		return b_
 	end
@@ -14820,7 +15377,7 @@ return function(ctx)
 		end)
 	end
 	function Window:SelectTab(b_)
-		if self.CurrentTab == b_ then
+		if self._destroyed or self.CurrentTab == b_ then
 			return
 		end
 		local b0 = self.CurrentTab
@@ -14895,6 +15452,7 @@ return function(ctx)
 			return
 		end
 		self._destroyed = true
+		self._transitionGeneration = (self._transitionGeneration or 0) + 1
 		for cc, cd in ipairs(Library.Windows) do
 			if cd == self then
 				table.remove(Library.Windows, cc)
@@ -14912,11 +15470,7 @@ return function(ctx)
 		if self._pendingFlags then
 			self._pendingFlags = {}
 		end
-		for _, cd in pairs(Library.Flags) do
-			if cd._window == self and cd._type == "Toggle" and cd.Value == true then
-				task.spawn(pcall, cd.Set, cd, false)
-			end
-		end
+		ctx.Storage.clearFlags(self)
 		for index = #Library.PremiumControls, 1, -1 do
 			local entry = Library.PremiumControls[index]
 			if entry._window == self or entry.Window == self then
@@ -15167,6 +15721,42 @@ return function(ctx)
 	local function entryMatchesType(bh, bi)
 		return type(bi) == "table" and (bi.Type == nil or bi.Type == bh._type)
 	end
+	-- Library.Flags remains the public, most recently registered lookup. Configs
+	-- use a separate registry per window so duplicate names cannot cross windows.
+	local windowFlags = setmetatable({}, { __mode = "k" })
+	local registrationOrder = setmetatable({}, { __mode = "k" })
+	local nextRegistration = 0
+	local function ownedFlags(window)
+		return windowFlags[window] or {}
+	end
+	local function removeFlag(window, name, flag)
+		local own = windowFlags[window]
+		if own and own[name] == flag then
+			own[name] = nil
+		end
+		if Library.Flags[name] ~= flag then
+			return
+		end
+		local previous, latest = nil, 0
+		for _, other in ipairs(Library.Windows) do
+			local candidate = not other._destroyed and ownedFlags(other)[name]
+			local order = candidate and registrationOrder[candidate] or 0
+			if order > latest then
+				previous, latest = candidate, order
+			end
+		end
+		Library.Flags[name] = previous
+	end
+	local function clearFlags(window)
+		local own = windowFlags[window]
+		windowFlags[window] = nil
+		for name, flag in pairs(own or {}) do
+			removeFlag(window, name, flag)
+			if flag._type == "Toggle" and flag.Value == true then
+				task.spawn(pcall, flag.Set, flag, false)
+			end
+		end
+	end
 	local function collectFlags(bi)
 		local bj = {}
 		if bi and bi._pendingFlags then
@@ -15178,7 +15768,7 @@ return function(ctx)
 		for bl in pairs(bk) do
 			bj[bl] = nil
 		end
-		for bl, bm in pairs(Library.Flags) do
+		for bl, bm in pairs(ownedFlags(bi)) do
 			if not bk[bl] and bm._type and type(bm.Get) == "function" then
 				local ok, bo = pcall(serializeFlag, bm)
 				if ok then
@@ -15203,10 +15793,11 @@ return function(ctx)
 		self._pendingFlags = {}
 		local bk = self._ignoreFlags or {}
 		local bl = self._loadingOrder or Library.LoadingOrder
+		local own = ownedFlags(self)
 		local bm = {}
 		for bn, bo in pairs(bi) do
 			if not bk[bn] then
-				local bp = Library.Flags[bn]
+				local bp = own[bn]
 				if bp and type(bp.Set) == "function" then
 					if entryMatchesType(bp, bo) then
 						table.insert(bm, { Element = bp, Entry = bo, Rank = table.find(bl, bp._type) or 0 })
@@ -15228,6 +15819,15 @@ return function(ctx)
 		end
 	end
 	function Window:_flagCreated(bi, bj)
+		local own = windowFlags[self]
+		if not own then
+			own = {}
+			windowFlags[self] = own
+		end
+		own[bi] = bj
+		nextRegistration += 1
+		registrationOrder[bj] = nextRegistration
+		Library.Flags[bi] = bj
 		local ok, bl = pcall(serializeFlag, bj)
 		if ok then
 			bj._defaultEntry = bl
@@ -15237,7 +15837,7 @@ return function(ctx)
 			return
 		end
 		task.defer(function()
-			if self._pendingFlags[bi] ~= bm or Library.Flags[bi] ~= bj or bj._destroyed then
+			if self._destroyed or self._pendingFlags[bi] ~= bm or ownedFlags(self)[bi] ~= bj or bj._destroyed then
 				return
 			end
 			self._pendingFlags[bi] = nil
@@ -15480,7 +16080,7 @@ return function(ctx)
 	end
 	function Window:ResetConfig(bq)
 		self._pendingFlags = {}
-		for _, bs in pairs(Library.Flags) do
+		for _, bs in pairs(ownedFlags(self)) do
 			if bs._defaultEntry and type(bs.Set) == "function" then
 				pcall(applyFlag, bs, bs._defaultEntry, bq == true)
 			end
@@ -15692,12 +16292,18 @@ return function(ctx)
 	local function themesFolder(by)
 		return by.ConfigFolder .. "/themes"
 	end
+	local function isValidThemeName(name)
+		return isValidConfigName(name) and name ~= "." and name ~= ".." and not name:find("%c")
+	end
+	local function themeExists(window, name)
+		return isValidThemeName(name) and hasFileApi() and isfile(themesFolder(window) .. "/" .. name .. ".json") or false
+	end
 	function Window:SaveTheme(by)
 		if not hasFileApi() then
 			return false, "file API unavailable"
 		end
-		if type(by) ~= "string" or by == "" then
-			return false, "theme needs a name"
+		if not isValidThemeName(by) then
+			return false, "invalid theme name"
 		end
 		ensureFolder(self.ConfigFolder)
 		ensureFolder(themesFolder(self))
@@ -15710,6 +16316,9 @@ return function(ctx)
 		end)
 	end
 	function Window:LoadTheme(by, bz)
+		if not isValidThemeName(by) then
+			return false, "invalid theme name"
+		end
 		if Library.ThemePresets[by] then
 			return Library:SetTheme(by, bz)
 		end
@@ -15727,6 +16336,9 @@ return function(ctx)
 		return Library:SetTheme(bC, bz)
 	end
 	function Window:DeleteTheme(by)
+		if not isValidThemeName(by) then
+			return false, "invalid theme name"
+		end
 		if not hasFileApi() or type(delfile) ~= "function" then
 			return false, "file API unavailable"
 		end
@@ -15927,6 +16539,9 @@ return function(ctx)
 		ensureFolder = ensureFolder,
 		colorToHex = colorToHex,
 		isValidConfigName = isValidConfigName,
+		themeExists = themeExists,
+		removeFlag = removeFlag,
+		clearFlags = clearFlags,
 	}
 end
 	end)()
@@ -17332,6 +17947,8 @@ return function(ctx)
 	local sidebarFooterHeight = ctx.UI.sidebarFooterHeight
 	local tween = ctx.UI.tween
 	local Window = ctx.Window
+	-- Reserve enough logical space for the normal 0.85 desktop fit scale.
+	local actionHitSize = isTouch and 48 or 38
 
 	Window._searchIcons = {
 		Tab = "app-window",
@@ -17626,15 +18243,22 @@ return function(ctx)
 			"ImageButton",
 			{
 				AnchorPoint = Vector2.new(1, 0.5),
-				Position = UDim2.new(1, -7, 0.5, 0),
-				Size = UDim2.fromOffset(14, 14),
+				Position = UDim2.new(1, 0, 0.5, 0),
+				Size = UDim2.fromOffset(actionHitSize, actionHitSize),
 				BackgroundTransparency = 1,
-				ImageColor3 = Theme.Muted,
 				Visible = false,
 				Parent = bZ,
 			}
 		)
-		setIcon(b2, "x")
+		local clearIcon = create("ImageLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(1, -14, 0.5, 0),
+			Size = UDim2.fromOffset(14, 14),
+			BackgroundTransparency = 1,
+			ImageColor3 = Theme.Muted,
+			Parent = b2,
+		})
+		setIcon(clearIcon, "x")
 		local b3 = create(
 			"TextBox",
 			{
@@ -17654,17 +18278,19 @@ return function(ctx)
 			}
 		)
 		b2.MouseEnter:Connect(function()
-			tween(b2, { ImageColor3 = Theme.Text }, Motion.Fast)
+			tween(clearIcon, { ImageColor3 = Theme.Text }, Motion.Fast)
 		end)
 		b2.MouseLeave:Connect(function()
-			tween(b2, { ImageColor3 = Theme.Muted }, Motion.Quick)
+			tween(clearIcon, { ImageColor3 = Theme.Muted }, Motion.Quick)
 		end)
 		b2.MouseButton1Click:Connect(function()
 			b3.Text = ""
 			b3:CaptureFocus()
 		end)
 		b3:GetPropertyChangedSignal("Text"):Connect(function()
-			b2.Visible = b3.Text ~= ""
+			local hasText = b3.Text ~= ""
+			b2.Visible = hasText
+			b3.Size = UDim2.new(1, hasText and -(28 + actionHitSize) or -52, 1, 0)
 		end)
 		bY.MouseEnter:Connect(function()
 			if not b3:IsFocused() then
@@ -18296,21 +18922,21 @@ return function(ctx)
 			Parent = bZ,
 		})
 	end
-	function Window:_homeChip(bZ, b_, b0, b1, b2)
-		local b3 = create(
-			"TextButton",
-			{
-				Size = UDim2.fromOffset(0, 24),
-				AutomaticSize = Enum.AutomaticSize.X,
-				BackgroundColor3 = Theme.Surface3,
-				BackgroundTransparency = 0.2,
-				BorderSizePixel = 0,
-				Text = "",
-				AutoButtonColor = false,
-				LayoutOrder = b_,
-				Parent = bZ,
-			}
-		)
+	function Window:_homeChip(bZ, b_, b0, b1, b2, interactive)
+		local properties = {
+			Size = UDim2.fromOffset(interactive and actionHitSize or 0, interactive and actionHitSize or 24),
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = Theme.Surface3,
+			BackgroundTransparency = 0.2,
+			BorderSizePixel = 0,
+			LayoutOrder = b_,
+			Parent = bZ,
+		}
+		if interactive then
+			properties.Text = ""
+			properties.AutoButtonColor = false
+		end
+		local b3 = create(interactive and "TextButton" or "Frame", properties)
 		addCorner(b3, UDim.new(0, Radius.Small))
 		local b4 = addStroke(b3)
 		-- 9 is off-scale and the chip is symmetric, so this reads as drift rather than
@@ -18351,7 +18977,7 @@ return function(ctx)
 		return b3, b6, b5, b4
 	end
 	function Window:_homeToggleChip(bZ, b_, b0, b1, b2, b3)
-		local b4, b5, b6, b7 = self:_homeChip(bZ, b_, b0, b1)
+		local b4, b5, b6, b7 = self:_homeChip(bZ, b_, b0, b1, nil, true)
 		local b8 = b2 == true
 		local function b9(ca)
 			tween(
@@ -18438,15 +19064,18 @@ return function(ctx)
 			Parent = b1,
 		})
 		self:_trackName(b6, "User")
-		local b7 = create(
-			"Frame",
-			{ Position = UDim2.new(0, 22, 1, -40), Size = UDim2.new(1, -44, 0, 24), BackgroundTransparency = 1, Parent = b1 }
-		)
-		create(
+		local b7 = create("Frame", {
+			Position = UDim2.fromOffset(22, 100),
+			Size = UDim2.new(1, -44, 0, actionHitSize),
+			BackgroundTransparency = 1,
+			Parent = b1,
+		})
+		local chipsLayout = create(
 			"UIListLayout",
 			{
 				FillDirection = Enum.FillDirection.Horizontal,
-				VerticalAlignment = Enum.VerticalAlignment.Center,
+				Wraps = true,
+				VerticalAlignment = Enum.VerticalAlignment.Top,
 				SortOrder = Enum.SortOrder.LayoutOrder,
 				Padding = UDim.new(0, 6),
 				Parent = b7,
@@ -18458,13 +19087,11 @@ return function(ctx)
 		end
 		if b8 then
 			local b9, ca, cb = self:_homeChip(b7, 1, b_.TierIcon or self._logoIcon, tostring(b8), Theme.Accent)
-			b9.Active = false
 			ca.FontFace = Fonts.Bold
 			cb.Size = UDim2.fromOffset(13, 13)
 			self.TierLabel = ca
 		end
 		local b9, ca = self:_homeChip(b7, 2, "clock", "")
-		b9.Active = false
 		b9.Visible = false
 		self:_homeToggleChip(b7, 3, "eye-off", "Name", self._hideName, function(cb)
 			self:SetHideName(cb)
@@ -18472,6 +19099,15 @@ return function(ctx)
 		self:_homeToggleChip(b7, 4, "user-x", "Avatar", self._hideAvatar, function(cb)
 			self:SetHideAvatar(cb)
 		end)
+		local function fitChips()
+			local scale = math.max(self.Scale.Scale, 0.05)
+			local height = math.max(actionHitSize, chipsLayout.AbsoluteContentSize.Y / scale)
+			b7.Size = UDim2.new(1, -44, 0, height)
+			b1.Size = UDim2.new(1, 0, 0, 116 + height)
+		end
+		chipsLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fitChips)
+		self.Scale:GetPropertyChangedSignal("Scale"):Connect(fitChips)
+		fitChips()
 		return function()
 			local cb = b_.Expiry
 			if type(cb) == "function" then
@@ -18747,8 +19383,9 @@ return function(ctx)
 		end
 	end
 	function Window:_homeLink(bZ, b_, b0, b1, b2, b3, b4)
+		local rowHeight = math.max(46, actionHitSize + 2)
 		local b5 =
-			create("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, LayoutOrder = b_, Parent = bZ })
+			create("Frame", { Size = UDim2.new(1, 0, 0, rowHeight), BackgroundTransparency = 1, LayoutOrder = b_, Parent = bZ })
 		create(
 			"Frame",
 			{ Name = "Rule", Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Theme.Stroke, BorderSizePixel = 0, Parent = b5 }
@@ -18756,10 +19393,10 @@ return function(ctx)
 		local b6 = createIcon(b5, b0, Theme.Accent, UDim2.new(0, 0, 0.5, 0))
 		b6.Size = UDim2.fromOffset(16, 16)
 		local b7 =
-			createLabel({ Position = UDim2.fromOffset(28, 6), Size = UDim2.new(1, -68, 0, 18), Text = b1, TextSize = Type.Body, Parent = b5 })
+			createLabel({ Position = UDim2.fromOffset(28, 6), Size = UDim2.new(1, -(38 + actionHitSize), 0, 18), Text = b1, TextSize = Type.Body, Parent = b5 })
 		local b8 = createLabel({
 			Position = UDim2.fromOffset(28, 24),
-			Size = UDim2.new(1, -68, 0, 15),
+			Size = UDim2.new(1, -(38 + actionHitSize), 0, 15),
 			Text = b2,
 			TextSize = Type.Caption,
 			FontFace = Fonts.Regular,
@@ -18771,17 +19408,25 @@ return function(ctx)
 			{
 				AnchorPoint = Vector2.new(1, 0.5),
 				Position = UDim2.new(1, 0, 0.5, 0),
-				Size = UDim2.fromOffset(30, 30),
-				BackgroundColor3 = Theme.Surface3,
-				BackgroundTransparency = 0.5,
+				Size = UDim2.fromOffset(actionHitSize, actionHitSize),
+				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				Text = "",
 				AutoButtonColor = false,
 				Parent = b5,
 			}
 		)
-		addCorner(b9, UDim.new(0, Radius.Medium))
-		local ca = addStroke(b9)
+		local visual = create("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.fromScale(1, 0.5),
+			Size = UDim2.fromOffset(32, 32),
+			BackgroundColor3 = Theme.Surface3,
+			BackgroundTransparency = 0.5,
+			BorderSizePixel = 0,
+			Parent = b9,
+		})
+		addCorner(visual, UDim.new(0, Radius.Medium))
+		local ca = addStroke(visual)
 		local cb = create(
 			"ImageLabel",
 			{
@@ -18791,17 +19436,17 @@ return function(ctx)
 				BackgroundTransparency = 1,
 				ImageColor3 = Theme.Muted,
 				ScaleType = Enum.ScaleType.Fit,
-				Parent = b9,
+				Parent = visual,
 			}
 		)
 		setIcon(cb, b3)
 		b9.MouseEnter:Connect(function()
-			tween(b9, { BackgroundTransparency = 0 }, Motion.Quick, Enum.EasingStyle.Quint)
+			tween(visual, { BackgroundTransparency = 0 }, Motion.Quick, Enum.EasingStyle.Quint)
 			tween(ca, { Color = Theme.StrokeHover }, Motion.Quick)
 			tween(cb, { ImageColor3 = Theme.Accent }, Motion.Quick)
 		end)
 		b9.MouseLeave:Connect(function()
-			tween(b9, { BackgroundTransparency = 0.5 }, Motion.Calm, Enum.EasingStyle.Quint)
+			tween(visual, { BackgroundTransparency = 0.5 }, Motion.Calm, Enum.EasingStyle.Quint)
 			tween(ca, { Color = Theme.Stroke }, Motion.Calm)
 			tween(cb, { ImageColor3 = Theme.Muted }, Motion.Calm)
 		end)
@@ -19866,6 +20511,7 @@ return function(ctx)
 		if self._dialog then
 			self._dialog.Close()
 		end
+		self:_closePopups(true)
 		local b0 = 300
 		local b1 = 18
 		local b2 = create(
@@ -19986,8 +20632,12 @@ return function(ctx)
 			for _, cf in ipairs(b7) do
 				tween(cf[1], { [cf[2]] = 1 }, Motion.Fast)
 			end
-			task.delay(0.2, function()
+			-- The detached Dropdown's close animation can keep its popup visible for 0.21s.
+			task.delay(0.22, function()
 				b2:Destroy()
+				if self._popoutModal == b2 then
+					self._popoutModal = nil
+				end
 			end)
 		end
 		for ce, cf in ipairs(options.Buttons or {}) do
@@ -20061,6 +20711,11 @@ return function(ctx)
 			end)
 		end
 		self._dialog = cc
+		-- A detached control's popup can be a sibling of its card in this layer.
+		self._popoutModal = b2
+		if self._popLayer then
+			self._popLayer.Visible = false
+		end
 		tween(b2, { BackgroundTransparency = 0.45 }, Motion.Calm)
 		tween(b3, { BackgroundTransparency = 0, Position = UDim2.fromScale(0.5, 0.5) }, Motion.Slow, Enum.EasingStyle.Quint)
 		tween(b4, { Transparency = 0 }, Motion.Calm)
@@ -21684,7 +22339,7 @@ return function(ctx)
 		self:_setStatus("Checking the key...", "Accent")
 		task.spawn(function()
 			local valid, message = self:_validate(key)
-			if self._destroyed then
+			if self._destroyed or self._resolved then
 				return
 			end
 			self:_setBusy(false)
@@ -21709,7 +22364,7 @@ return function(ctx)
 		self:_setStatus("Requesting a key link...", "Accent")
 		task.spawn(function()
 			local link, message = self:_requestLink(provider)
-			if self._destroyed then
+			if self._destroyed or self._resolved then
 				return
 			end
 			self:_setBusy(false)
@@ -21773,7 +22428,10 @@ return function(ctx)
 	end
 
 	function KeySystem:Destroy()
-		self._resolved = true
+		if not self._resolved then
+			self._resolved = true
+			self._result = nil
+		end
 		self:_close()
 	end
 
@@ -21790,6 +22448,9 @@ return function(ctx)
 		self._prompting = true
 		-- The card's toggle is a user preference, so it is read before the resume check.
 		self:_applySavedSettings()
+		if self._resolved or self._destroyed then
+			return self._result
+		end
 		-- AutoResume = true returns a remembered key without a network check: JNKIE's own
 		-- guidance is to let the protected loader make the final call, and check_key can
 		-- record a first use that the loader would then reject.
@@ -21799,6 +22460,9 @@ return function(ctx)
 		-- transient failure keeps it, because retyping would not fix the network.
 		if self.AutoResume then
 			local saved = self:Read()
+			if self._resolved or self._destroyed then
+				return self._result
+			end
 			if saved then
 				if self.AutoResume ~= "validate" then
 					self._resolved = true
@@ -21806,6 +22470,9 @@ return function(ctx)
 					return saved
 				end
 				local valid, _, _, code = self:_validate(saved)
+				if self._resolved or self._destroyed then
+					return self._result
+				end
 				if valid then
 					self._resolved = true
 					self._result = saved
@@ -21815,6 +22482,9 @@ return function(ctx)
 					self:Forget()
 				end
 			end
+		end
+		if self._resolved or self._destroyed then
+			return self._result
 		end
 		self:_build()
 		repeat
