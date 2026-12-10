@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.3.0"
+	Library.Version = "1.4.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -16672,6 +16672,28 @@ return function(ctx)
 	function Window:SetMinimizeOnStart(bv)
 		return self:_writeConfigSettings({ MinimizeOnStart = bv == true })
 	end
+	function Window:GetAutoExecute()
+		return self:_readConfigSettings().AutoExecute == true
+	end
+	function Window:SetAutoExecute(bv)
+		local ok, res = self:_writeConfigSettings({ AutoExecute = bv == true })
+		self:_syncAutoExecuteFile()
+		return ok, res
+	end
+	function Window:_syncAutoExecuteFile()
+		if not hasFileApi() then
+			return false
+		end
+		local path = "autoexec/ORVYNT.lua"
+		if self:GetAutoExecute() then
+			ensureFolder("autoexec")
+			return pcall(writefile, path, "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/xFract/ORVYNT-dist/main/Loader.lua\"))()\n")
+		end
+		if type(delfile) == "function" and isfile(path) then
+			return pcall(delfile, path)
+		end
+		return false
+	end
 	function Window:LoadAutoload(bv)
 		if self._autoloaded then
 			return false, "autoload already ran"
@@ -19504,6 +19526,12 @@ return function(ctx)
 		self:_homeToggleChip(b7, 4, "user-x", "Avatar", self._hideAvatar, function(cb)
 			self:SetHideAvatar(cb)
 		end)
+		self:_homeToggleChip(b7, 5, "play", "AutoExecute", self:GetAutoExecute(), function(cb)
+			self:SetAutoExecute(cb)
+		end)
+		if self:GetAutoExecute() then
+			self:_syncAutoExecuteFile()
+		end
 		local function fitChips()
 			local scale = math.max(self.Scale.Scale, 0.05)
 			local height = math.max(actionHitSize, chipsLayout.AbsoluteContentSize.Y / scale)
