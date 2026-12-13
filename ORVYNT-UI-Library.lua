@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.6.0"
+	Library.Version = "1.7.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -3210,6 +3210,17 @@ return function(ctx)
 	local function addPadding(am, an, ao, ap, aq)
 		return applySpace(create("UIPadding", { Parent = am }), an or 0, ao or 0, ap or 0, aq or 0)
 	end
+	local function textBounds(label, width)
+		local ok, bounds = pcall(function()
+			local params = Instance.new("GetTextBoundsParams")
+			params.Text = label.Text
+			params.Font = label.FontFace
+			params.Size = label.TextSize
+			params.Width = width or 10000
+			return game:GetService("TextService"):GetTextBoundsAsync(params)
+		end)
+		return ok and bounds or label.TextBounds
+	end
 	local function createLabel(an)
 		local ao = {
 			BackgroundTransparency = 1,
@@ -3927,6 +3938,7 @@ return function(ctx)
 		addStroke = addStroke,
 		addPadding = addPadding,
 		createLabel = createLabel,
+		textBounds = textBounds,
 		createGlow = createGlow,
 		createHighlightLine = createHighlightLine,
 		customIconScale = customIconScale,
@@ -4910,6 +4922,7 @@ return function(ctx)
 			FontFace = Fonts.Regular,
 			TextColor3 = Library._color(options.Color) or Theme.Text,
 			TextWrapped = true,
+			LineHeight = 1.15,
 			TextTruncate = Enum.TextTruncate.None,
 			RichText = true,
 			LayoutOrder = self:_nextOrder(),
@@ -4966,7 +4979,17 @@ return function(ctx)
 			addPadding(aU, Space.Loose, Space.Loose, 11, 12)
 		end
 		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4), Parent = aU })
-		createLabel({ Size = UDim2.new(1, 0, 0, 18), Text = options.Name or "", TextSize = Type.Title, LayoutOrder = 1, Parent = aU })
+		createLabel({
+			Size = UDim2.new(1, 0, 0, 18),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Text = options.Name or "",
+			TextSize = Type.Title,
+			TextWrapped = true,
+			TextTruncate = Enum.TextTruncate.None,
+			LineHeight = 1.15,
+			LayoutOrder = 1,
+			Parent = aU,
+		})
 		local aV = createLabel({
 			Size = UDim2.new(1, 0, 0, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
@@ -4975,6 +4998,7 @@ return function(ctx)
 			FontFace = Fonts.Regular,
 			TextColor3 = Theme.Muted,
 			TextWrapped = true,
+			LineHeight = 1.15,
 			TextTruncate = Enum.TextTruncate.None,
 			TextYAlignment = Enum.TextYAlignment.Top,
 			RichText = true,
@@ -6543,10 +6567,53 @@ return function(ctx)
 		local bX = false
 		local labelInset = aV and 44 or 46
 		local widestOption, availableHeight
-		local function preferredWidth()
-			if options.PopupWidth then
-				return options.PopupWidth
+		-- Keep the virtualized rows a fixed height. When even the widest
+		-- permitted popup clips a value, show its plain text below the list.
+		local preview, previewText, previewWidth
+		local function previewOption(option)
+			if not preview or not preview.Visible or option == nil then return end
+			local text = tostring(option)
+			if previewText.Text ~= text or previewText.Size.X.Offset ~= previewWidth then
+				previewText.Text = text
+				preview.CanvasPosition = Vector2.zero
+				local width = previewWidth
+				previewText.Size = UDim2.fromOffset(width, 18)
+				task.defer(function()
+					if not preview.Parent or previewText.Text ~= text or width ~= previewWidth then return end
+					local bounds = ctx.UI.textBounds(previewText, width)
+					if preview.Parent and previewText.Text == text and width == previewWidth then
+						previewText.Size = UDim2.fromOffset(width, math.ceil(bounds.Y) + 4)
+					end
+				end)
 			end
+		end
+		local function fitPreview(width, room, count)
+			local inner = width - popupPadding.PaddingLeft.Offset - popupPadding.PaddingRight.Offset
+			local clipped = count > 0 and widestOption > inner - labelInset - 6
+			if not clipped or room < a3 + 28 then
+				if preview then preview.Visible = false end
+				return 0
+			end
+			if not preview then
+				preview = create("ScrollingFrame", {
+					Name = "OptionPreview", BackgroundColor3 = Theme.Surface2, BorderSizePixel = 0,
+					CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+					ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
+					ScrollBarImageColor3 = Theme.Muted, ClipsDescendants = true, Parent = br,
+				})
+				addCorner(preview, UDim.new(0, Radius.Small))
+				previewText = createLabel({
+					Position = UDim2.fromOffset(8, 3), Size = UDim2.new(1, -18, 0, 0),
+					Text = "", TextSize = Type.Body,
+					TextWrapped = true, TextTruncate = Enum.TextTruncate.None, Parent = preview,
+				})
+			end
+			previewWidth = math.max(1, math.floor(inner - 18))
+			preview.Visible = true
+			previewOption(bH[cursor])
+			return math.min(56, room - a3)
+		end
+		local function preferredWidth()
 			if not widestOption then
 				-- Measure plain text in batches. Filtering keeps the same width
 				-- and scrolling still only creates the visible option buttons.
@@ -6561,6 +6628,7 @@ return function(ctx)
 				end
 				be.Text = ""
 			end
+			if options.PopupWidth then return options.PopupWidth end
 			local padding = popupPadding.PaddingLeft.Offset + popupPadding.PaddingRight.Offset
 			-- Include the scrollbar gutter and some room for bold search matches.
 			return math.max(210, math.ceil(widestOption) + padding + 6 + labelInset + Space.Base)
@@ -6604,15 +6672,18 @@ return function(ctx)
 			local b6 = (ba.AbsolutePosition.Y - b4.AbsolutePosition.Y) / b3
 			local verticalPadding = popupPadding.PaddingTop.Offset + popupPadding.PaddingBottom.Offset
 			local b7 = math.max(bottom - (b6 + ba.AbsoluteSize.Y / b3), b6 - top) - 14 - b_ - verticalPadding
-			if b7 >= a3 then
-				b2 = math.min(b2, b7)
-			else
-				b2 = math.min(b2, math.max(a3, bottom - top - 16 - b_ - verticalPadding))
+			local width = popupWidth(left, right, b3)
+			local room = b7 >= a3 and b7 or math.max(a3, bottom - top - 16 - b_ - verticalPadding)
+			local extra = fitPreview(width, room, b0)
+			b2 = math.min(b2, room - extra)
+			if extra > 0 then
+				preview.Position = UDim2.fromOffset(0, b_ + b2 + 6)
+				preview.Size = UDim2.new(1, 0, 0, extra - 6)
 			end
 			bB.Position = UDim2.fromOffset(0, b_)
 			bB.Size = UDim2.new(1, 0, 0, b2)
 			bT()
-			bW = Vector2.new(popupWidth(left, right, b3), b_ + b2 + verticalPadding)
+			bW = Vector2.new(width, b_ + b2 + extra + verticalPadding)
 			br.Size = UDim2.new(1, 0, 0, bW.Y)
 			if not bX then
 				return
@@ -6681,6 +6752,7 @@ return function(ctx)
 				return
 			end
 			cursor = math.clamp(index, 1, #bH)
+			previewOption(bH[cursor])
 			local scale = bK()
 			local height = bB.Size.Y.Offset
 			local top = (cursor - 1) * bJ
@@ -6924,11 +6996,15 @@ return function(ctx)
 			local ch = makeTapGuard(b9, function()
 				return bB
 			end)
+			b9.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.Touch then previewOption(cg.Option) end
+			end)
 			b9.MouseEnter:Connect(function()
 				if lastInputIsTouch() then
 					return
 				end
 				cg.Hover = true
+				previewOption(cg.Option)
 				bQ(cg, 0.15)
 				if cb and not bE[cg.Option] then
 					tween(cb, { Color = Theme.StrokeHover }, Motion.Quick)
@@ -10200,66 +10276,156 @@ return function(ctx)
 		options.Side = "Right"
 		return self:Tabbox(options)
 	end
-	function Container:ButtonRow(bL)
-		local bM = type(bL) == "table" and (bL.Buttons or bL) or {}
-		local bN = getMetrics(self).Compact
-		local bO = isTouch and 34 or 30
-		local bP = createCard(self, "Frame", bO + (bN and 4 or 14), {})
-		local bQ = bN and 14 or 7
-		local bR = create(
-			"Frame",
-			{
-				Position = UDim2.fromOffset(bQ, bN and 2 or 7),
-				Size = UDim2.new(1, -bQ * 2, 0, bO),
-				BackgroundTransparency = 1,
-				Parent = bP,
-			}
-		)
-		local bS = math.max(#bM, 1)
-		local bT = { Buttons = {} }
-		local bU = {}
-		for bV, bW in ipairs(bM) do
-			if type(bW) == "string" then
-				bW = { Name = bW }
+	function Container:ButtonRow(options)
+		local items = type(options) == "table" and (options.Buttons or options) or {}
+		local compact = getMetrics(self).Compact
+		local minHeight = isTouch and 40 or 30
+		local insetX, insetY = compact and 14 or 7, compact and 2 or 7
+		local card = createCard(self, "Frame", minHeight + 2 * insetY, {})
+		local host = create("Frame", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Parent = card,
+		})
+		local padding = addPadding(host, insetX, insetX, insetY, insetY)
+		local row = { Buttons = {} }
+		local names, measures = {}, {}
+		local gap, textInset = 6, 8
+		local requestLayout
+		local wrapped = {}
+		local function wrappedHeight(index, width)
+			local label = row.Buttons[index].Label
+			local cached = wrapped[index]
+			if cached and cached.Width == width and cached.Text == label.Text then
+				return cached.Height
 			end
-			local bX = bW.Name or bW.Title or "Button"
-			table.insert(bU, bX)
-			local bY, bZ = createPillButton(
-				bR,
-				bX,
-				{ Position = UDim2.new((bV - 1) / bS, (bV - 1) * 6 / bS, 0, 0), Size = UDim2.new(
-					1 / bS,
-					-6 * (bS - 1) / bS,
-					1,
-					0
-				) },
-				function()
-					if bT._premiumLocked or bT.Disabled or bT._dependDisabled then
-						return
-					end
-					safeCall(bW.Callback)
+			local entry = { Width = width, Text = label.Text, Height = minHeight }
+			wrapped[index] = entry
+			task.defer(function()
+				if not card.Parent or wrapped[index] ~= entry then return end
+				local bounds = ctx.UI.textBounds(label, width)
+				if card.Parent and wrapped[index] == entry then
+					entry.Height = math.max(minHeight, math.ceil(bounds.Y) + 12)
+					requestLayout()
 				end
-			)
-			bZ.TextSize = Type.Body
-			if bW.Style == "Primary" then
-				tween(bY, { BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.12 }, Motion.Instant)
-				tween(bZ, { TextColor3 = Theme.AccentDark }, Motion.Instant)
-			elseif bW.Style == "Danger" then
-				tween(bZ, { TextColor3 = Theme.Error }, Motion.Instant)
-			end
-			bT.Buttons[bV] = { Button = bY, Label = bZ }
+			end)
+			return entry.Height
 		end
-		function bT:SetText(bV, bW)
-			local bX = bT.Buttons[bV]
-			if bX then
-				bX.Label.Text = tostring(bW)
+
+		local function layout()
+			local scale = math.max(self.Window.Scale.Scale, 0.05)
+			local width = card.AbsoluteSize.X / scale - padding.PaddingLeft.Offset - padding.PaddingRight.Offset
+			if width <= 0 then
+				-- Keep the initial equal shares until the container has a measured width.
+				width = math.huge
+			end
+			local first, y = 1, 0
+			while first <= #row.Buttons do
+				-- Each line shares space equally. A single oversized caption
+				-- gets the full width and wraps inside its button.
+				local last, widest, height = first, minHeight, minHeight
+				for index = first, #row.Buttons do
+					widest = math.max(widest, math.ceil(measures[index].TextBounds.X / scale) + 2 * textInset)
+					local count = index - first + 1
+					if count > 1 and count * widest + (count - 1) * gap > width then
+						break
+					end
+					last = index
+					if widest > width then
+						height = wrappedHeight(index, math.max(1, math.floor(width) - 2 * textInset))
+					end
+				end
+				local count = last - first + 1
+				for index = first, last do
+					local button = row.Buttons[index].Button
+					local fraction = (index - first) / count
+					button.Position = UDim2.new(fraction, fraction * gap, 0, y)
+					button.Size = UDim2.new(1 / count, -gap * (count - 1) / count, 0, height)
+				end
+				y += height + gap
+				first = last + 1
+			end
+			local contentHeight = math.max(minHeight, y - gap)
+			local height = contentHeight + padding.PaddingTop.Offset + padding.PaddingBottom.Offset
+			if card.Size.Y.Offset ~= height then
+				card.Size = UDim2.new(1, 0, 0, height)
 			end
 		end
+
+		-- Wrapping can change the measured height on the next UI pass.
+		local pending = false
+		requestLayout = function()
+			if pending then
+				return
+			end
+			pending = true
+			task.defer(function()
+				pending = false
+				if card.Parent then
+					layout()
+				end
+			end)
+		end
+
+		for index, item in ipairs(items) do
+			local spec = type(item) == "string" and { Name = item } or item
+			local name = spec.Name or spec.Title or "Button"
+			table.insert(names, name)
+			local button, label = createPillButton(host, name, {
+				Size = UDim2.new(1, 0, 0, minHeight),
+			}, function()
+				if row._premiumLocked or row.Disabled or row._dependDisabled then
+					return
+				end
+				safeCall(spec.Callback)
+			end)
+			label.TextSize = Type.Body
+			label.TextTruncate = Enum.TextTruncate.None
+			label.TextWrapped = true
+			label.AnchorPoint = Vector2.new(0.5, 0.5)
+			label.Position = UDim2.fromScale(0.5, 0.5)
+			label.Size = UDim2.new(1, -2 * textInset, 1, -8)
+			-- Measure independently of wrapping so lines can merge on resize.
+			local measure = createLabel({
+				Size = UDim2.fromOffset(0, minHeight),
+				AutomaticSize = Enum.AutomaticSize.X,
+				Text = name,
+				TextSize = Type.Body,
+				TextTruncate = Enum.TextTruncate.None,
+				Visible = false,
+				Parent = host,
+			})
+			measures[index] = measure
+			measure:GetPropertyChangedSignal("TextBounds"):Connect(requestLayout)
+			if spec.Style == "Primary" then
+				tween(button, { BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.12 }, Motion.Instant)
+				tween(label, { TextColor3 = Theme.AccentDark }, Motion.Instant)
+			elseif spec.Style == "Danger" then
+				tween(label, { TextColor3 = Theme.Error }, Motion.Instant)
+			end
+			row.Buttons[index] = { Button = button, Label = label }
+		end
+		function row:SetText(index, text)
+			local entry = row.Buttons[index]
+			if entry then
+				entry.Label.Text = tostring(text)
+				measures[index].Text = entry.Label.Text
+				requestLayout()
+			end
+		end
+		layout()
+		card:GetPropertyChangedSignal("AbsoluteSize"):Connect(requestLayout)
+		padding:GetPropertyChangedSignal("PaddingLeft"):Connect(requestLayout)
+		padding:GetPropertyChangedSignal("PaddingTop"):Connect(requestLayout)
 		return registerControl(
 			self,
-			{ Name = table.concat(bU, " "), Visible = not (type(bL) == "table" and bL.Visible == false) },
-			bT,
-			bP,
+			{
+				Name = table.concat(names, " "),
+				Visible = not (type(options) == "table" and options.Visible == false),
+				Disabled = type(options) == "table" and options.Disabled == true,
+			},
+			row,
+			card,
 			"ButtonRow"
 		)
 	end
@@ -10895,13 +11061,18 @@ return function(ctx)
 		local function bW(bX, bY, bZ)
 			bR:Notify({ Title = bY, Content = bZ, Type = bX and "Success" or "Error", Duration = 3 })
 		end
+		local function busy()
+			if not bR._configRequest then return false end
+			bW(false, "Settings still loading", "Wait for the current settings to finish applying.")
+			return true
+		end
 		local bX
 		local function bY()
 			if not bU or not isLive() then
 				return
 			end
 			local bZ = #bR:ListConfigs()
-			bU:Set(
+			bU:Set((bR._configRequest and bR._configRequest.Status) or
 				("%d saved  \u{b7}  loaded: %s  \u{b7}  auto: %s"):format(
 					bZ,
 					bR.LoadedConfig or "none",
@@ -10945,6 +11116,8 @@ return function(ctx)
 			bS:Load(b2)
 		end)
 		bU = bQ:Label("0 saved")
+		bR._configLabels = bR._configLabels or {}
+		bR._configLabels[bU] = true
 		bQ:Label("Config Name:")
 		b1 = createActionInput(bQ, options.Placeholder or "Type config name here...", nil, function(b2)
 			bS:Create(b2)
@@ -11064,7 +11237,7 @@ return function(ctx)
 			bT:Set(b4, true)
 		end
 		function bS:Create(b4)
-			if not isLive() then return end
+			if not isLive() or busy() then return end
 			b4 = trim(b4)
 			if b4 == "" then
 				bW(false, "Name the config", "Type a name before creating it")
@@ -11087,7 +11260,7 @@ return function(ctx)
 			bW(b5, b5 and "Config created" or "Create failed", b5 and b4 or tostring(b6))
 		end
 		function bS:Save(b4)
-			if not isLive() then return end
+			if not isLive() or busy() then return end
 			local b5 = trim(b1:Get())
 			if not b4 and b5 ~= "" and b5 ~= bT:Get() then
 				return bS:Create(b5)
@@ -11241,7 +11414,7 @@ return function(ctx)
 			bW(b5 ~= false, b5 ~= false and "Autoload mode" or "Mode change failed", b5 ~= false and b7 or tostring(b6))
 		end
 		function bS:Export(b4)
-			if not isLive() then return end
+			if not isLive() or (not b4 and busy()) then return end
 			local b5, b6 = bR:ExportConfig(b4)
 			if not b5 then
 				bW(false, "Export failed", tostring(b6))
@@ -11317,6 +11490,7 @@ return function(ctx)
 		bU._listeners = bU._listeners or {}
 		table.insert(bU._listeners, b4)
 		table.insert(bU._listeners, function()
+			bR._configLabels[bU] = nil
 			live = false
 			if moreGroup ~= bQ then cleanMore(combined or not moreContainer._groupbox) end
 			if shareGroup ~= bQ and shareGroup ~= moreGroup then
@@ -12944,30 +13118,6 @@ return function(ctx)
 			end
 			return Enum.TextXAlignment.Left
 		end
-		local function cz()
-			local cA, cB, cC = 0, 0, 0
-			for _, cE in ipairs(cr) do
-				local cF = tonumber(cE.Width)
-				if cF and cF > 1 then
-					cA += cF
-				elseif cF and cF > 0 then
-					cB += cF
-				else
-					cC += 1
-				end
-			end
-			local cD = math.max(1 - cB, 0)
-			for _, cF in ipairs(cr) do
-				local cG = tonumber(cF.Width)
-				local cH
-				if cG and cG > 1 then
-					cF.UDim = UDim.new(0, cG)
-				else
-					cH = (cG and cG > 0) and cG or (cC > 0 and cD / cC or 0)
-					cF.UDim = UDim.new(cH, -cA * cH)
-				end
-			end
-		end
 		local function cA(cB, cC)
 			if cC.Rank or cC.Remove then
 				return nil
@@ -13005,62 +13155,13 @@ return function(ctx)
 				local cG = cu ~= nil and cu == cF
 				tween(cE.Label, { TextColor3 = cG and Theme.Text or Theme.Muted }, Motion.Quick)
 				cE.Arrow.Visible = cG
+				if cF.Sortable and cE.Label.TextXAlignment == Enum.TextXAlignment.Center then
+					cE.Label.Size = UDim2.new(1, cG and -16 or 0, 1, 0)
+				end
 				if cG then
 					tween(cE.Arrow, { Rotation = cv and 0 or 180 }, Motion.Base, Enum.EasingStyle.Quint)
 				end
 			end
-		end
-		local function cD()
-			local cE = {}
-			for cF, cG in ipairs(cp.Rows) do
-				cE[cF] = { Row = cG, Index = cF }
-			end
-			if cu then
-				local cF = cu
-				table.sort(cE, function(cG, cH)
-					local cI, cJ = cA(cG.Row, cF), cA(cH.Row, cF)
-					local cK, cL = tonumber(cI), tonumber(cJ)
-					if cK and cL then
-						if cK ~= cL then
-							if cv then
-								return cK > cL
-							end
-							return cK < cL
-						end
-					elseif cI ~= nil and cJ ~= nil then
-						local cM, cN = string.lower(tostring(cI)), string.lower(tostring(cJ))
-						if cM ~= cN then
-							if cv then
-								return cM > cN
-							end
-							return cM < cN
-						end
-					elseif cI ~= cJ then
-						return cI ~= nil
-					end
-					return cG.Index < cH.Index
-				end)
-			end
-			for cF, cG in ipairs(cE) do
-				cG.Rank = cF
-			end
-			if ch == "" then
-				return cE
-			end
-			local cF = {}
-			for _, cH in ipairs(cE) do
-				for _, cJ in ipairs(cr) do
-					if not cJ.Rank and not cJ.Remove then
-						local cK = cB(cA(cH.Row, cJ), cJ, cH.Row)
-						cK = string.lower((string.gsub(cK, "<[^>]->", "")))
-						if string.find(cK, ch, 1, true) then
-							table.insert(cF, cH)
-							break
-						end
-					end
-				end
-			end
-			return cF
 		end
 		local function cE(cF, cG, cH)
 			if cF[1] ~= nil or cG.Key == nil then
@@ -13113,6 +13214,181 @@ return function(ctx)
 				c_ = cV.Y - 4 - cZ
 			end
 			cG.Position = UDim2.fromOffset(math.clamp(cV.X, 8, math.max(cX.X - cY - 8, 8)), c_)
+		end
+		-- Measure in logical pixels, independent of UIScale and any current truncation.
+		local _, textService = pcall(function()
+			return ctx.Services.TextService or game:GetService("TextService")
+		end)
+		local widths, widthCount = {}, 0
+		local function textWidth(value, size, bold)
+			local text = tostring(value)
+			if #text > 256 then
+				text = text:sub(1, utf8.offset(text, 0, 257) - 1)
+			end
+			local key = (bold and "b" or "r") .. size .. ":" .. text
+			if widths[key] then
+				return widths[key]
+			end
+			local ok, bounds = pcall(function()
+				return textService:GetTextSize(text, size, bold and Enum.Font.GothamBold or Enum.Font.Gotham, Vector2.new(4096, 4096))
+			end)
+			local width = ok and bounds and bounds.X
+			if type(width) ~= "number" or width <= 0 then
+				width = (utf8.len(text) or #text) * size * 0.62
+			end
+			if widthCount >= 1024 then
+				table.clear(widths)
+				widthCount = 0
+			end
+			widthCount += 1
+			widths[key] = math.ceil(width) + 3
+			return widths[key]
+		end
+		local function resetWidths()
+			for _, column in ipairs(cr) do
+				local width = tonumber(column.Width) or 0
+				column.Explicit = math.max(width, 0)
+				if column.Explicit == 0 then
+					local kind = cF(column)
+					column.Kind = kind
+					column.Minimum = kind == "toggle" and 34 or (kind == "dropdown" and 56 or (column.Type and 44 or 28))
+					local header = textWidth(string.upper(column.Name), Type.Caption, true)
+					column.Preferred = math.max(column.Minimum, header + (column.Sortable and 16 or 6))
+					column.Grow = kind == "toggle" and 0 or (kind == "number" and 0.25 or 1)
+				end
+			end
+		end
+		local function measureCell(column, value, formatted)
+			if column.Explicit > 0 or column.Kind == "toggle" then
+				return
+			end
+			local width
+			if column.Type == nil then
+				width = textWidth((formatted:gsub("<[^>]->", "")), b1) + 6
+			else
+				local dropdown = column.Kind == "dropdown"
+				local text = column.Kind == "number" and formatted or tostring(value)
+				if value == nil or text == "" then
+					text = column.Placeholder or (dropdown and "Select" or "")
+				end
+				width = textWidth(text, b1 - 1) + (dropdown and 30 or 18)
+			end
+			-- A single very long value should not crowd out the other editors.
+			column.Preferred = math.max(column.Preferred, math.min(width, 260))
+		end
+		local lastWidth, headerPadding
+		local function layoutColumns(force)
+			if #cs ~= #cr or (#cr > 0 and cr[1].Explicit == nil) then
+				return
+			end
+			local inset = headerPadding.PaddingLeft.Offset + headerPadding.PaddingRight.Offset
+			local available = math.floor(cl.AbsoluteSize.X / math.max(bW.Scale.Scale, 0.01) - inset)
+			if available <= 0 or (not force and available == lastWidth) then
+				return
+			end
+			lastWidth = available
+			local fixed, fraction, minimum, preferred, growth, count = 0, 0, 0, 0, 0, 0
+			for _, column in ipairs(cr) do
+				local width = column.Explicit
+				if width > 1 then
+					fixed += width
+				elseif width > 0 then
+					fraction += width
+				else
+					minimum += column.Minimum
+					preferred += column.Preferred
+					growth += column.Grow
+					count += 1
+				end
+			end
+			local flexible = math.max(available - fixed, 0)
+			local budget = flexible * math.max(1 - fraction, 0)
+			local fit = math.clamp((budget - minimum) / math.max(preferred - minimum, 1), 0, 1)
+			local extra = math.max(budget - preferred, 0)
+			local edge = 0
+			for index, column in ipairs(cr) do
+				local width = column.Explicit
+				if width == 0 then
+					if budget < minimum then
+						width = column.Minimum * budget / minimum
+					else
+						width = column.Minimum + (column.Preferred - column.Minimum) * fit
+						width += extra * (growth > 0 and column.Grow / growth or 1 / count)
+					end
+				elseif width <= 1 then
+					width *= flexible
+				end
+				-- Round cumulative edges so header and body share the same last pixel.
+				local pixels = math.round(edge + width) - math.round(edge)
+				edge += width
+				if column.Pixels ~= pixels then
+					column.Pixels = pixels
+					local size = UDim2.new(0, pixels, 1, 0)
+					cs[index].Frame.Size = size
+					for _, row in ipairs(ct) do
+						row.Cells[index].Frame.Size = size
+					end
+				end
+			end
+			cS()
+		end
+		local function cD()
+			local cE = {}
+			for cF, cG in ipairs(cp.Rows) do
+				cE[cF] = { Row = cG, Index = cF }
+			end
+			if cu then
+				local cF = cu
+				table.sort(cE, function(cG, cH)
+					local cI, cJ = cA(cG.Row, cF), cA(cH.Row, cF)
+					local cK, cL = tonumber(cI), tonumber(cJ)
+					if cK and cL then
+						if cK ~= cL then
+							if cv then
+								return cK > cL
+							end
+							return cK < cL
+						end
+					elseif cI ~= nil and cJ ~= nil then
+						local cM, cN = string.lower(tostring(cI)), string.lower(tostring(cJ))
+						if cM ~= cN then
+							if cv then
+								return cM > cN
+							end
+							return cM < cN
+						end
+					elseif cI ~= cJ then
+						return cI ~= nil
+					end
+					return cG.Index < cH.Index
+				end)
+			end
+			for cF, cG in ipairs(cE) do
+				cG.Rank = cF
+			end
+			-- Measure all rows before filtering so a search doesn't shift the columns.
+			local visible = {}
+			resetWidths()
+			for _, item in ipairs(cE) do
+				local matches = ch == ""
+				item.Formatted = {}
+				for index, column in ipairs(cr) do
+					if not column.Rank and not column.Remove then
+						local value = cA(item.Row, column)
+						local formatted = cB(value, column, item.Row)
+						item.Formatted[index] = formatted
+						measureCell(column, value, formatted)
+						if not matches then
+							local plain = string.lower((formatted:gsub("<[^>]->", "")))
+							matches = string.find(plain, ch, 1, true) ~= nil
+						end
+					end
+				end
+				if matches then
+					table.insert(visible, item)
+				end
+			end
+			return visible
 		end
 		local function cT(cU, cV, cW)
 			if cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
@@ -13604,7 +13880,7 @@ return function(ctx)
 			end)
 			return { Kind = "Remove" }
 		end
-		local function cX(cY, cZ, c_, c0)
+		local function cX(cY, cZ, c_, formatted)
 			if cY.Kind == "Toggle" then
 				local c1 = cZ == true
 				tween(cY.Switch, { BackgroundColor3 = c1 and Theme.Accent or Theme.Surface3 }, Motion.Quick)
@@ -13621,7 +13897,7 @@ return function(ctx)
 				if cZ == nil then
 					cY.Input.Text = ""
 				else
-					cY.Input.Text = cY.Numeric and cB(cZ, c_, c0) or tostring(cZ)
+					cY.Input.Text = cY.Numeric and formatted or tostring(cZ)
 				end
 			end
 		end
@@ -13667,7 +13943,7 @@ return function(ctx)
 				local c4 = create(
 					"Frame",
 					{
-						Size = UDim2.new(c3.UDim.Scale, c3.UDim.Offset, 1, 0),
+						Size = UDim2.new(0, c3.Pixels or 0, 1, 0),
 						BackgroundTransparency = 1,
 						LayoutOrder = c2,
 						Parent = c0,
@@ -13708,7 +13984,7 @@ return function(ctx)
 					c5.Visible = false
 					c7 = cV(c1, c3, c4)
 				end
-				c1.Cells[c2] = { Label = c5, Badge = c6, Editor = c7 }
+				c1.Cells[c2] = { Frame = c4, Label = c5, Badge = c6, Editor = c7 }
 			end
 			local c2 = makeTapGuard(cZ, function()
 				return cm
@@ -13751,6 +14027,7 @@ return function(ctx)
 		end
 		local function c_()
 			local c0 = cD()
+			layoutColumns(true)
 			for c1, c2 in ipairs(c0) do
 				local c3 = ct[c1]
 				if not c3 then
@@ -13787,7 +14064,7 @@ return function(ctx)
 					elseif c7.Remove then
 					else
 						local c9 = cA(c4, c7)
-						c8.Label.Text = Library._rich(cB(c9, c7, c4))
+						c8.Label.Text = Library._rich(c2.Formatted[c6])
 						local da = c7.Color
 						if type(da) == "function" then
 							local ok, dc = pcall(da, c9, c4)
@@ -13806,7 +14083,7 @@ return function(ctx)
 						c8.Label.TextColor3 = db
 						trackThemeColors(c8.Label, { TextColor3 = db })
 						if c8.Editor then
-							cX(c8.Editor, c9, c7, c4)
+							cX(c8.Editor, c9, c7, c2.Formatted[c6])
 						end
 					end
 				end
@@ -13840,7 +14117,12 @@ return function(ctx)
 					{ Name = "Cells", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = cl }
 				)
 			if not c1:FindFirstChildOfClass("UIListLayout") then
-				addPadding(c1, Space.Cozy, Space.Cozy)
+				headerPadding = addPadding(c1, Space.Cozy, Space.Cozy)
+				for _, side in ipairs({ "PaddingLeft", "PaddingRight" }) do
+					headerPadding:GetPropertyChangedSignal(side):Connect(function()
+						layoutColumns(false)
+					end)
+				end
 				create(
 					"UIListLayout",
 					{
@@ -13855,7 +14137,7 @@ return function(ctx)
 				local c4 = create(
 					"TextButton",
 					{
-						Size = UDim2.new(c3.UDim.Scale, c3.UDim.Offset, 1, 0),
+						Size = UDim2.new(0, c3.Pixels or 0, 1, 0),
 						BackgroundTransparency = 1,
 						AutoButtonColor = false,
 						Text = "",
@@ -13866,8 +14148,8 @@ return function(ctx)
 				local c5 = c3.Rank and Enum.TextXAlignment.Center or cy(c3)
 				local c6 = c5 == Enum.TextXAlignment.Right
 				local c7 = createLabel({
-					Size = UDim2.new(1, c5 == Enum.TextXAlignment.Center and 0 or -16, 1, 0),
-					Position = UDim2.fromOffset(c6 and 16 or 0, 0),
+					Size = UDim2.new(1, c3.Sortable and -16 or 0, 1, 0),
+					Position = UDim2.fromOffset(c6 and c3.Sortable and 16 or 0, 0),
 					Text = string.upper(c3.Name),
 					TextSize = Type.Caption,
 					FontFace = Fonts.Bold,
@@ -13894,7 +14176,7 @@ return function(ctx)
 					if c6 then
 						c8.Position = UDim2.new(1, -(da + 15), 0.5, 0)
 					elseif c5 == Enum.TextXAlignment.Center then
-						c8.Position = UDim2.new(0.5, da / 2 + 3, 0.5, 0)
+						c8.Position = UDim2.new(0.5, da / 2 - 5, 0.5, 0)
 					else
 						local db = c4.AbsoluteSize.X / math.max(bW.Scale.Scale, 0.01)
 						c8.Position = UDim2.new(0, math.clamp(da + 4, 0, math.max(db - 12, 0)), 0.5, 0)
@@ -13980,7 +14262,6 @@ return function(ctx)
 			end
 			cR()
 			cu = nil
-			cz()
 			c0()
 			c_()
 		end
@@ -14090,6 +14371,9 @@ return function(ctx)
 			cZ()
 		end
 		cp:SetColumns(options.Columns or {})
+		cl:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			layoutColumns(false)
+		end)
 		cp:SetRows(options.Rows or {}, true)
 		function cp:NewRow()
 			if type(options.NewRow) == "function" then
@@ -14260,67 +14544,123 @@ return function(ctx)
 			TextXAlignment = Enum.TextXAlignment.Center,
 			Parent = cb,
 		})
-		local ce = { Entries = {} }
-		local cf = {}
-		local cg = 0
-		local function ch(ci)
-			local cj = cf[ci]
-			if not cj then
+		local ce = { Entries = {}, _listeners = {} }
+		local labels, spare = {}, {}
+		local sequence, pending, followBatch = 0, nil, nil
+		local function paint(entry)
+			local label = labels[entry]
+			if not label then
 				return
 			end
-			local ck = Library._rich(ci.Text)
+			local text = Library._rich(entry.Text)
 			if b7 then
-				ck = ('<font color="#%s">%s</font>  %s'):format(
+				text = ('<font color="#%s">%s</font>  %s'):format(
 					Theme.Muted:ToHex(),
-					os.date(options.TimeFormat or "%H:%M:%S", ci.Time),
-					ck
+					os.date(options.TimeFormat or "%H:%M:%S", entry.Time),
+					text
 				)
 			end
-			cj.Text = ck
-			cj.TextColor3 = Library._color(ci.Color) or Theme.Text
+			label.Text = text
+			label.TextColor3 = Library._color(entry.Color) or Theme.Text
 		end
-		local function ci(cj)
-			while #ce.Entries > cj do
-				local ck = table.remove(ce.Entries, 1)
-				if cf[ck] then
-					cf[ck]:Destroy()
-					cf[ck] = nil
+		local function trimEntries(limit)
+			local entries = ce.Entries
+			local count = #entries
+			local excess = count - limit
+			if excess <= 0 then
+				return
+			end
+			for index = 1, excess do
+				local entry = entries[index]
+				local label = labels[entry]
+				if label then
+					labels[entry] = nil
+					table.insert(spare, label)
 				end
 			end
-			cd.Visible = #ce.Entries == 0
+			-- Entries is a public, dense array. Preserve its identity even on Clear.
+			if limit == 0 then
+				table.clear(entries)
+			else
+				table.move(entries, excess + 1, count, 1)
+				for index = limit + 1, count do
+					entries[index] = nil
+				end
+			end
 		end
-		local function cj()
-			return cc.CanvasPosition.Y >= cc.AbsoluteCanvasSize.Y - cc.AbsoluteWindowSize.Y - 4
+		local function releaseSpare()
+			for _, label in ipairs(spare) do
+				label:Destroy()
+			end
+			table.clear(spare)
 		end
-		function ce:Push(ck, cl)
-			local cm = cj()
-			cg += 1
-			local cn = { Text = tostring(ck == nil and "" or ck), Color = cl, Time = os.time() }
-			table.insert(ce.Entries, cn)
-			cf[cn] = createLabel({
-				Size = UDim2.new(1, 0, 0, b0),
-				AutomaticSize = Enum.AutomaticSize.Y,
-				TextSize = b1,
-				FontFace = Fonts.Regular,
-				TextWrapped = true,
-				TextTruncate = Enum.TextTruncate.None,
-				RichText = true,
-				LayoutOrder = cg,
-				Parent = cc,
-			})
-			ch(cn)
-			ci(b3)
-			if cm then
+		local function flush(batch)
+			if batch ~= pending or isDestroyed(ce) or not cc.Parent then
+				return
+			end
+			pending = nil
+			local entries = ce.Entries
+			local first = #entries + 1
+			while first > 1 and not labels[entries[first - 1]] do
+				first -= 1
+			end
+			for index = first, #entries do
+				local entry = entries[index]
+				local label = table.remove(spare) or createLabel({
+					Size = UDim2.new(1, 0, 0, b0),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					TextSize = b1,
+					FontFace = Fonts.Regular,
+					TextWrapped = true,
+					TextTruncate = Enum.TextTruncate.None,
+					RichText = true,
+					Parent = cc,
+				})
+				sequence += 1
+				label.LayoutOrder = sequence
+				labels[entry] = label
+				paint(entry)
+			end
+			releaseSpare()
+			cd.Visible = #entries == 0
+			if batch.Follow then
+				-- Let AutomaticCanvasSize incorporate wrapped rows before following.
+				followBatch = batch
 				task.defer(function()
-					cc.CanvasPosition = Vector2.new(0, 1e7)
+					if followBatch == batch and cc.Parent and not isDestroyed(ce) and cc.CanvasPosition.Y >= batch.Position then
+						cc.CanvasPosition = Vector2.new(0, 1e7)
+					end
+					if followBatch == batch then
+						followBatch = nil
+					end
 				end)
 			end
-			return cn
+		end
+		function ce:Push(message, color)
+			local entry = { Text = tostring(message == nil and "" or message), Color = color, Time = os.time() }
+			if isDestroyed(ce) then
+				return entry
+			end
+			table.insert(ce.Entries, entry)
+			trimEntries(b3)
+			if not pending then
+				local y = cc.CanvasPosition.Y
+				-- All three scrolling properties already use scaled screen pixels.
+				local bottom = cc.AbsoluteCanvasSize.Y - cc.AbsoluteWindowSize.Y
+				pending = { Position = y, Follow = y >= bottom - 4 or (followBatch ~= nil and y >= followBatch.Position) }
+				task.defer(flush, pending)
+			end
+			return entry
 		end
 		ce.Add = ce.Push
 		ce.Log = ce.Push
 		function ce:Clear()
-			ci(0)
+			pending, followBatch = nil, nil
+			sequence = 0
+			trimEntries(0)
+			releaseSpare()
+			cd.Visible = true
+			cc.CanvasPosition = Vector2.zero
 		end
 		function ce:Get()
 			local ck = {}
@@ -14336,12 +14676,20 @@ return function(ctx)
 		end
 		function ce:SetMaxEntries(ck)
 			b3 = math.max(math.floor(tonumber(ck) or b3), 1)
-			ci(b3)
+			trimEntries(b3)
+			if not pending then
+				releaseSpare()
+			end
 		end
 		bindTheme(cb, function()
 			for _, cl in ipairs(ce.Entries) do
-				ch(cl)
+				paint(cl)
 			end
+		end)
+		table.insert(ce._listeners, function()
+			pending, followBatch = nil, nil
+			table.clear(labels)
+			table.clear(spare)
 		end)
 		return registerControl(self, options, ce, b8, "Log")
 	end
@@ -16376,6 +16724,39 @@ return function(ctx)
 	function Window:SetLoadingOrder(bi)
 		self._loadingOrder = type(bi) == "table" and bi or nil
 	end
+	-- Keep progress separate from OnConfigChanged: observing work in flight
+	-- must not reload pick lists or publish a success event.
+	local function trackLoad(window, action)
+		local request = {}
+		window._configRequest = request
+		local function showProgress()
+			if window._destroyed or window._configRequest ~= request then return end
+			local flag = window._activeFlag
+			local waiting = flag and flag.Request ~= request
+			local status = waiting and (action .. " queued") or action
+			if flag then
+				status ..= (" · %d/%d · %s"):format(flag.Index, flag.Total, tostring(flag.Name))
+			end
+			if request.Slow then
+				status ..= "\nWaiting for the current control to finish."
+			end
+			request.Status = status
+			for label in pairs(window._configLabels or {}) do
+				if not label._destroyed then label:Set(status) end
+			end
+		end
+		-- Avoid flashing a loading message on the usual single-frame loads.
+		task.delay(0.15, function()
+			if window._destroyed or window._configRequest ~= request then return end
+			request.Show = showProgress
+			showProgress()
+			task.delay(5, function()
+				request.Slow = true
+				showProgress()
+			end)
+		end)
+		return request
+	end
 	-- One writer per window. A callback may yield (including trusted GUI dispatch)
 	-- or start another load. Finish that callback before applying the latest request.
 	local function drainFlags(window)
@@ -16409,11 +16790,14 @@ return function(ctx)
 				if a.Order ~= b.Order then return a.Order < b.Order end
 				return a.Name < b.Name
 			end)
-			for _, flag in ipairs(ready) do
+			for index, flag in ipairs(ready) do
 				if window._destroyed or window._pendingFlags ~= pending then break end
 				if not flag.Element._destroyed and own[flag.Name] == flag.Element then
 					pending[flag.Name] = nil
+					window._activeFlag = { Name = flag.Name, Index = index, Total = #ready, Request = batch.Request }
+					if batch.Request and batch.Request.Show then batch.Request.Show() end
 					local ok, err = pcall(applyFlag, flag.Element, flag.Item.Entry, flag.Item.Silent)
+					window._activeFlag = nil
 					if not ok then batch.Error = batch.Error or tostring(err) end
 				end
 			end
@@ -16422,6 +16806,7 @@ return function(ctx)
 					-- A dependent control registered during a yielding callback.
 					window._flagBatch = batch
 				elseif batch.Notify then
+					window._configRequest = nil
 					window:_configChanged()
 					if window._pendingFlags == pending and not window._destroyed then
 						safeCall(batch.Done, batch.Error == nil, batch.Error)
@@ -16442,7 +16827,7 @@ return function(ctx)
 			end)
 		end
 	end
-	function Window:_applyFlags(flags, silent, done, reset)
+	function Window:_applyFlags(flags, silent, done, reset, action)
 		local pending = {}
 		for name, entry in pairs(flags) do
 			if type(entry) == "table" and (reset or not (self._ignoreFlags and self._ignoreFlags[name])) then
@@ -16450,7 +16835,8 @@ return function(ctx)
 			end
 		end
 		self._pendingFlags = pending
-		self._flagBatch = { Notify = true, Done = done }
+		local request = trackLoad(self, action or (reset and "Resetting settings" or "Applying settings"))
+		self._flagBatch = { Notify = true, Done = done, Request = request }
 		scheduleFlags(self, reset)
 	end
 	function Window:_flagCreated(bi, bj)
@@ -16623,7 +17009,7 @@ return function(ctx)
 		end
 		self.ConfigName = bq
 		self.LoadedConfig = bq
-		self:_applyFlags(bs, br, done)
+		self:_applyFlags(bs, br, done, false, "Loading " .. bq)
 		return true
 	end
 	function Window:DeleteConfig(bq)
@@ -16786,7 +17172,7 @@ return function(ctx)
 			self.ConfigName = bs
 			self.LoadedConfig = bs
 		end
-		self:_applyFlags(bu, false, done)
+		self:_applyFlags(bu, false, done, false, bs and ("Importing " .. bs) or "Importing settings")
 		return true, nil, bs
 	end
 	local function readTextFile(bs)
@@ -21182,17 +21568,7 @@ return function(ctx)
 	local Window = ctx.Window
 
 	-- Measure once without the visible label's wrapping, ellipsis or animated UIScale.
-	local function textBounds(label, width)
-		local ok, bounds = pcall(function()
-			local params = Instance.new("GetTextBoundsParams")
-			params.Text = label.Text
-			params.Font = label.FontFace
-			params.Size = label.TextSize
-			params.Width = width or 10000
-			return game:GetService("TextService"):GetTextBoundsAsync(params)
-		end)
-		return ok and bounds or label.TextBounds
-	end
+	local textBounds = ctx.UI.textBounds
 	local function textWidth(label)
 		return math.ceil(textBounds(label).X) + Space.Tight
 	end
@@ -21229,45 +21605,49 @@ return function(ctx)
 		local stroke = addStroke(card, Theme.Stroke, 1)
 		local scale = create("UIScale", { Scale = 0.94, Parent = card })
 		local fades = {}
-		local iconWidth = 0
+		local iconWidth, titleIcon = 0, nil
 		if options.Icon then
 			local holder, icon = createIcon(card, options.Icon, Theme.Accent, UDim2.fromOffset(inset, inset + 11))
 			icon.ImageTransparency = 1
 			holder.ZIndex = 42
+			titleIcon = holder
 			icon.ZIndex = 42
 			table.insert(fades, { icon, "ImageTransparency", 0 })
 			iconWidth = Space.Wide
 		end
 		local title = createLabel({
+			Name = "DialogTitle",
 			Position = UDim2.fromOffset(inset + iconWidth, inset),
 			Size = UDim2.new(1, -(inset * 2 + iconWidth), 0, 22),
 			Text = options.Title or "Are you sure?",
 			TextSize = Type.Heading,
 			TextWrapped = true,
-			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextTruncate = Enum.TextTruncate.None,
 			TextTransparency = 1,
 			ZIndex = 42,
 			Parent = card,
 		})
 		table.insert(fades, { title, "TextTransparency", 0 })
-		local scroll, content
+		local scroll = create("ScrollingFrame", {
+			Name = "DialogContent",
+			Size = UDim2.new(1, -inset * 2, 0, 16),
+			CanvasSize = UDim2.new(),
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+			ScrollBarThickness = Space.Tight,
+			ScrollBarImageColor3 = Theme.Muted,
+			ScrollBarImageTransparency = 1,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ClipsDescendants = true,
+			Active = true,
+			ZIndex = 42,
+			Parent = card,
+		})
+		table.insert(fades, { scroll, "ScrollBarImageTransparency", 0.4 })
+		local content
 		if options.Content then
-			scroll = create("ScrollingFrame", {
-				Name = "DialogContent",
-				Size = UDim2.new(1, -inset * 2, 0, 16),
-				CanvasSize = UDim2.new(),
-				ScrollingDirection = Enum.ScrollingDirection.Y,
-				ScrollBarThickness = Space.Tight,
-				ScrollBarImageColor3 = Theme.Muted,
-				ScrollBarImageTransparency = 1,
-				BackgroundTransparency = 1,
-				BorderSizePixel = 0,
-				ClipsDescendants = true,
-				Active = true,
-				ZIndex = 42,
-				Parent = card,
-			})
 			content = createLabel({
+				Name = "DialogMessage",
 				Size = UDim2.new(1, -Space.Base, 0, 0),
 				Text = options.Content,
 				TextSize = Type.Body,
@@ -21280,7 +21660,6 @@ return function(ctx)
 				ZIndex = 42,
 				Parent = scroll,
 			})
-			table.insert(fades, { scroll, "ScrollBarImageTransparency", 0.4 })
 			table.insert(fades, { content, "TextTransparency", 0 })
 		end
 		local row = create("Frame", {
@@ -21412,7 +21791,7 @@ return function(ctx)
 		end
 
 		local titleWidth = title.TextBounds.X
-		local measuredWidth, measuredHeight = nil, 16
+		local measuredWidth, measuredHeight, titleHeight = nil, 16, 22
 		local function fit()
 			if closed or not backdrop.Parent then
 				return
@@ -21435,14 +21814,25 @@ return function(ctx)
 			local preferred = math.max(content and 360 or 300, 2 * inset + math.max(titleWidth + iconWidth, totalWidth + 2))
 			local width = math.min(maxWidth, preferred, 480)
 			local inner = math.max(1, width - 2 * inset)
-			local titleHeight = (titleWidth + iconWidth > inner or title.Text:find("\n")) and 44 or 22
-			title.Size = UDim2.new(1, -(inset * 2 + iconWidth), 0, titleHeight)
+			local wrapWidth = math.max(1, inner - Space.Base)
+			local headingWidth = math.max(1, wrapWidth - iconWidth)
+			if measuredWidth ~= wrapWidth then
+				measuredWidth = wrapWidth
+				task.defer(function()
+					if closed or measuredWidth ~= wrapWidth then return end
+					local heading = textBounds(title, headingWidth)
+					local message = content and textBounds(content, wrapWidth)
+					if closed or measuredWidth ~= wrapWidth then return end
+					titleHeight = math.max(22, math.ceil(heading.Y) + Space.Tight)
+					measuredHeight = message and math.max(16, math.ceil(message.Y)) + Space.Tight or 0
+					fit()
+				end)
+			end
 
 			-- Reserve at least one line of body text. If rows would run out of space,
 			-- cap each button's width so enough actions fit side by side.
-			local bodyTop = inset + titleHeight + (content and Space.Snug or 0)
 			local footerGap = #buttons > 0 and Space.Roomy or 0
-			local room = maxHeight - bodyTop - inset - footerGap - (content and 20 or 0)
+			local room = maxHeight - 2 * inset - footerGap - 22 - (content and 20 or 0)
 			local maxRows = math.max(1, math.floor((room + gap) / (buttonHeight + gap)))
 			local columns = math.max(1, math.ceil(#buttons / maxRows))
 			local limit = math.max(1, math.floor((inner - 2 + gap) / columns) - gap)
@@ -21451,29 +21841,33 @@ return function(ctx)
 			end
 			local effectiveScale = math.max(rootScale * scale.Scale, 0.05)
 			local rowHeight = #buttons > 0 and math.max(buttonHeight, math.ceil(layout.AbsoluteContentSize.Y / effectiveScale)) or 0
-			local bodyHeight = 0
-			if content then
-				local wrapWidth = math.max(1, inner - Space.Base)
-				if measuredWidth ~= wrapWidth then
-					measuredWidth = wrapWidth
-					-- Measuring a label constrained by its own viewport would cap the canvas.
-					task.defer(function()
-						if closed or measuredWidth ~= wrapWidth then return end
-						local bounds = textBounds(content, wrapWidth)
-						if closed or measuredWidth ~= wrapWidth then return end
-						measuredHeight = math.max(16, math.ceil(bounds.Y))
-						fit()
-					end)
-				end
-				local fullHeight = measuredHeight + Space.Tight
-				content.Size = UDim2.new(1, -Space.Base, 0, fullHeight)
-				bodyHeight = math.min(fullHeight, math.max(0, maxHeight - bodyTop - footerGap - rowHeight - inset))
-				scroll.Position = UDim2.fromOffset(inset, bodyTop)
-				scroll.Size = UDim2.new(1, -inset * 2, 0, bodyHeight)
-				scroll.CanvasSize = UDim2.fromOffset(0, fullHeight)
-				scroll.ScrollingEnabled = fullHeight > bodyHeight
+			-- Keep normal headings pinned. Very long titles share the message's
+			-- scroll area so the actions remain visible even without a message.
+			local available = math.max(0, maxHeight - 2 * inset - footerGap - rowHeight)
+			local scrollTitle = titleHeight > available * (content and 0.4 or 1)
+			local headingParent = scrollTitle and scroll or card
+			local offset = scrollTitle and 0 or inset
+			local headingBlock = titleHeight + (content and Space.Snug or 0)
+			local pinned = scrollTitle and 0 or headingBlock
+			title.Parent = headingParent
+			title.Position = UDim2.fromOffset(offset + iconWidth, offset)
+			title.Size = UDim2.fromOffset(headingWidth, titleHeight)
+			if titleIcon then
+				titleIcon.Parent = headingParent
+				titleIcon.Position = UDim2.fromOffset(offset, offset + 11)
 			end
-			local rowTop = bodyTop + bodyHeight + footerGap
+			if content then
+				content.Position = UDim2.fromOffset(0, headingBlock - pinned)
+				content.Size = UDim2.fromOffset(wrapWidth, measuredHeight)
+			end
+			local fullHeight = headingBlock - pinned + (content and measuredHeight or 0)
+			local bodyHeight = math.min(fullHeight, math.max(0, available - pinned))
+			scroll.Visible = fullHeight > 0
+			scroll.Position = UDim2.fromOffset(inset, inset + pinned)
+			scroll.Size = UDim2.new(1, -inset * 2, 0, bodyHeight)
+			scroll.CanvasSize = UDim2.fromOffset(0, fullHeight)
+			scroll.ScrollingEnabled = fullHeight > bodyHeight
+			local rowTop = inset + pinned + bodyHeight + footerGap
 			row.Position = UDim2.fromOffset(inset, rowTop)
 			row.Size = UDim2.new(1, -inset * 2, 0, rowHeight)
 			card.Size = UDim2.fromOffset(width, rowTop + rowHeight + inset)
