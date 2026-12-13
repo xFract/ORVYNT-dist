@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.5.0"
+	Library.Version = "1.6.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -2715,7 +2715,7 @@ return function(ctx)
 		end
 		rebuildColorIndex()
 		sweepThemeTables()
-		animateThemeChange(by and 0 or 0.3)
+		animateThemeChange((by or ctx.UI.reducedMotion()) and 0 or 0.3)
 		for bA, bB in pairs(themeWatchers) do
 			if bA.Parent then
 				pcall(bB)
@@ -3088,8 +3088,23 @@ return function(ctx)
 			Slider = isTouch and 54 or 46,
 		},
 	}
+	-- Older clients may not expose this preference. Read it again after settings changes.
+	local function readReducedMotion()
+		return GuiService.ReducedMotionEnabled
+	end
+	local function reducedMotion()
+		local ok, enabled = pcall(readReducedMotion)
+		return ok and enabled == true
+	end
+	local function afterMotion(seconds, finish)
+		if reducedMotion() then
+			finish()
+		else
+			task.delay(seconds, finish)
+		end
+	end
 	local function tween(ai, aj, ak, al, am, an)
-		ak = ak or Motion.Base
+		ak = reducedMotion() and Motion.Instant or ak or Motion.Base
 		if not an then
 			trackThemeColors(ai, aj)
 		end
@@ -3383,6 +3398,7 @@ return function(ctx)
 	end
 	local ripplePool = {}
 	local function playRipple(aF)
+		if reducedMotion() then return end
 		local aG = getMousePosition()
 		local aH = math.max(aF.AbsoluteSize.X, aF.AbsoluteSize.Y) * 2.2
 		local aI = table.remove(ripplePool)
@@ -3416,7 +3432,7 @@ return function(ctx)
 		end)
 	end
 	local function flashStroke(aG)
-		if not aG or aG:GetAttribute("Hidden") then
+		if reducedMotion() or not aG or aG:GetAttribute("Hidden") then
 			return
 		end
 		tween(aG, { Color = Theme.Accent, Transparency = 0.2 }, Motion.Fast)
@@ -3903,6 +3919,8 @@ return function(ctx)
 		sidebarFooterHeight = sidebarFooterHeight,
 		searchBoxWidth = searchBoxWidth,
 		columnStackWidth = columnStackWidth,
+		reducedMotion = reducedMotion,
+		afterMotion = afterMotion,
 		tween = tween,
 		create = create,
 		addCorner = addCorner,
@@ -5205,7 +5223,7 @@ return function(ctx)
 				a3,
 				Enum.EasingStyle.Back
 			)
-			if a1 then
+			if a1 and not ctx.UI.reducedMotion() then
 				tween(aY, { Size = UDim2.fromOffset(a4 + 4, a4 - 2) }, Motion.Fast)
 				task.delay(0.08, function()
 					tween(aY, { Size = UDim2.fromOffset(a4, a4) }, Motion.Base, Enum.EasingStyle.Back)
@@ -5562,7 +5580,7 @@ return function(ctx)
 			bd:Set(bd.Value + bi * a1)
 			bf = false
 			tween(a7, { Color = Theme.StrokeHover }, Motion.Fast)
-			task.delay(0.12, function()
+			ctx.UI.afterMotion(0.12, function()
 				if not isDestroyed(bd) then
 					tween(a7, { Color = Theme.Stroke }, Motion.Base)
 				end
@@ -5720,6 +5738,7 @@ return function(ctx)
 	local Fonts = ctx.Fonts
 	local setIcon = ctx.Icons.setIcon
 	local RunService = ctx.Services.RunService
+	local UserInputService = ctx.Services.UserInputService
 	local Theme = ctx.Theme
 	local addCorner = ctx.UI.addCorner
 	local addPadding = ctx.UI.addPadding
@@ -6011,7 +6030,9 @@ return function(ctx)
 			end
 			local br = bk()
 			bh.Value = bp
-			if bi then
+			if ctx.UI.reducedMotion() then
+				bm(Motion.Instant)
+			elseif bi then
 				bm(0.05)
 			else
 				bn(br)
@@ -6109,7 +6130,7 @@ return function(ctx)
 		local a1 = a_.Chip
 		local a2 = self.Window
 		local a3 = isTouch and 34 or 22
-		local a4 = options.MaxRows or 6
+		local a4 = math.max(1, math.floor(tonumber(options.MaxRows) or 6))
 		local a5 = a0 and options.Stacked ~= false
 		local a6 = 2
 		if a5 then
@@ -6153,7 +6174,7 @@ return function(ctx)
 			Size = UDim2.new(1, -34, 1, 0),
 			TextColor3 = Theme.Muted,
 			TextSize = Type.Body,
-			TextTruncate = Enum.TextTruncate.None,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 			ClipsDescendants = true,
 			Parent = ba,
 		})
@@ -6162,25 +6183,18 @@ return function(ctx)
 			Size = UDim2.fromOffset(0, a1),
 			AutomaticSize = Enum.AutomaticSize.X,
 			TextSize = Type.Body,
+			TextTruncate = Enum.TextTruncate.None,
 			Visible = false,
 			Parent = ba,
 		})
 		local bf = ""
-		local function bg()
-			local bh = (a5 and aX.AbsoluteSize.X / a2.Scale.Scale - 28 or a0 and sideControlWidth(aX, a2) or 190) - 10 - 34
-			be.Text = bf
-			if be.TextBounds.X <= bh then
-				return bf
-			end
-			local bi = bf
-			while #bi > 1 do
-				bi = bi:sub(1, -2)
-				be.Text = bi .. ".."
-				if be.TextBounds.X <= bh then
-					return bi .. ".."
-				end
-			end
-			return ".."
+		-- Keep the full UTF-8 value on the chip. Its rendered bounds can be
+		-- truncated, so size it from an unconstrained label in the same font.
+		local chipWidth = 0
+		local function measure(text)
+			be.Text = text
+			-- TextBounds is in screen pixels. The chip and popup use unscaled offsets.
+			return be.TextBounds.X / math.max(a2.Scale.Scale, 0.05)
 		end
 		local bh = createLabel({
 			Size = UDim2.fromScale(0, 1),
@@ -6191,8 +6205,10 @@ return function(ctx)
 			Parent = bc,
 		})
 		local bi, bj, bk = nil, 0, false
+		local period = 1
 		local function bl(bm)
-			local bn = bm and bc.Text ~= bf
+			local limit = a5 and aX.AbsoluteSize.X / a2.Scale.Scale - 28 or a0 and sideControlWidth(aX, a2) or 190
+			local bn = bm and chipWidth > limit - 34 and not ctx.UI.reducedMotion()
 			if not bn then
 				if bi then
 					bi:Disconnect()
@@ -6203,6 +6219,7 @@ return function(ctx)
 				return
 			end
 			local bo = "     \u{2022}     "
+			period = math.max(measure(bf .. bo), 1)
 			bh.Text = bf .. bo .. bf
 			bh.TextColor3 = bc.TextColor3
 			bh.Visible = true
@@ -6210,14 +6227,14 @@ return function(ctx)
 			if not bi then
 				bj = 0
 				bi = RunService.Heartbeat:Connect(function(bp)
-					if not bh.Parent then
+					if not bh.Parent or ctx.UI.reducedMotion() then
 						bi:Disconnect()
 						bi = nil
+						bh.Visible = false
+						bc.TextTransparency = 0
 						return
 					end
-					be.Text = bf .. bo
-					local bq = be.TextBounds.X
-					bj = (bj + bp * 28) % math.max(bq, 1)
+					bj = (bj + bp * 28) % period
 					bh.Position = UDim2.fromOffset(-bj, 0)
 					bh.TextColor3 = bc.TextColor3
 				end)
@@ -6232,7 +6249,7 @@ return function(ctx)
 			if a0 then
 				bo = sideControlWidth(aX, a2)
 			else
-				bo = math.clamp(bc.TextBounds.X + 10 + 34, 60, 190)
+				bo = math.clamp(chipWidth + 10 + 34, 60, 190)
 			end
 			fitCardText(a8, a9, bo + (a0 and 24 or 20))
 			if bn then
@@ -6241,11 +6258,6 @@ return function(ctx)
 				tween(ba, { Size = UDim2.fromOffset(bo, a1) }, Motion.Base)
 			end
 		end
-		bc:GetPropertyChangedSignal("TextBounds"):Connect(function()
-			if not a0 then
-				bm(false)
-			end
-		end)
 		if a0 then
 			local bn, bo = 0, false
 			aX:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
@@ -6257,10 +6269,11 @@ return function(ctx)
 				bm(true)
 				if not bo then
 					bo = true
-					task.delay(0.12, function()
+					ctx.UI.afterMotion(Motion.Fast, function()
 						bo = false
-						bc.Text = bg()
-						bl(bk)
+						if ba.Parent then
+							bl(bk)
+						end
 					end)
 				end
 			end)
@@ -6299,7 +6312,7 @@ return function(ctx)
 		local bq = addStroke(bp, Theme.Stroke, 1)
 		createHighlightLine(bp)
 		local br = create("Frame", { Size = UDim2.new(1, 0, 0, 120), BackgroundTransparency = 1, Parent = bp })
-		addPadding(br, Space.Base, Space.Base, Space.Base, Space.Base)
+		local popupPadding = addPadding(br, Space.Base, Space.Base, Space.Base, Space.Base)
 		local bs = create(
 			"Frame",
 			{ Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = Theme.Background, BorderSizePixel = 0, Parent = br }
@@ -6394,6 +6407,10 @@ return function(ctx)
 			Parent = bB,
 		})
 		local bD = { Open = false }
+		local function blocked()
+			return bD._premiumLocked or bD.Disabled or bD._dependDisabled or isDestroyed(bD)
+		end
+		local cursor = 0
 		local bE = {}
 		local bF = ""
 		local bG = {}
@@ -6402,7 +6419,7 @@ return function(ctx)
 		local bJ = a3 + 2
 		local function bK()
 			local bL = bB.CanvasSize.Y.Offset
-			return bL > 0 and bB.AbsoluteCanvasSize.Y / bL or 1
+			return bL > 0 and bB.AbsoluteCanvasSize.Y > 0 and bB.AbsoluteCanvasSize.Y / bL or 1
 		end
 		local function bL(bM)
 			local bN = bI[bM]
@@ -6458,8 +6475,8 @@ return function(ctx)
 			return nil
 		end
 		local function bQ(bR, bS)
-			local bT, bU = bR.On == true, bR.Hover == true
-			tween(bR.Frame, { BackgroundTransparency = bU and 0.6 or 1 }, bS)
+			local bT = bR.On == true
+			tween(bR.Frame, { BackgroundTransparency = bR.Highlighted and 0.25 or bR.Hover and 0.6 or 1 }, bS)
 			tween(bR.Label, { TextColor3 = bT and Theme.Accent or Theme.Text }, bS)
 		end
 		local function bR(bS, bT)
@@ -6502,7 +6519,11 @@ return function(ctx)
 			else
 				bf = bU ~= nil and tostring(bU) or (options.NoneText or "None")
 			end
-			bc.Text = bg()
+			chipWidth = measure(bf)
+			bc.Text = bf
+			if not a0 then
+				bm(not bT)
+			end
 			bk = aV and #aW > 0 and #bU > 1
 			bl(bk)
 			local bV = #aW > 0 and (if aV then #bU > 0 else bU ~= nil)
@@ -6520,8 +6541,45 @@ return function(ctx)
 		local bV = true
 		local bW = Vector2.new(220, 120)
 		local bX = false
+		local labelInset = aV and 44 or 46
+		local widestOption, availableHeight
+		local function preferredWidth()
+			if options.PopupWidth then
+				return options.PopupWidth
+			end
+			if not widestOption then
+				-- Measure plain text in batches. Filtering keeps the same width
+				-- and scrolling still only creates the visible option buttons.
+				local lines = {}
+				widestOption = 0
+				for index, option in ipairs(aW) do
+					table.insert(lines, tostring(option))
+					if #lines == 64 or index == #aW then
+						widestOption = math.max(widestOption, measure(table.concat(lines, "\n")))
+						table.clear(lines)
+					end
+				end
+				be.Text = ""
+			end
+			local padding = popupPadding.PaddingLeft.Offset + popupPadding.PaddingRight.Offset
+			-- Include the scrollbar gutter and some room for bold search matches.
+			return math.max(210, math.ceil(widestOption) + padding + 6 + labelInset + Space.Base)
+		end
+		local function popupBounds(host, scale)
+			local origin = (a2.Gui.AbsolutePosition - host.AbsolutePosition) / scale
+			local screen = origin + a2.Gui.AbsoluteSize / scale
+			local size = host.AbsoluteSize / scale
+			return math.max(0, origin.X), math.min(size.X, screen.X), math.max(0, origin.Y), math.min(size.Y, screen.Y)
+		end
+		local function popupWidth(left, right, scale)
+			local desired = math.max(math.floor(ba.AbsoluteSize.X / scale), preferredWidth())
+			return math.min(desired, math.max(1, math.floor(right - left - 16)))
+		end
 		local function bY(bZ)
 			bV = options.Searchable ~= false and #aW > (options.SearchAfter or 0)
+			if not bV and bw:IsFocused() then
+				bw:ReleaseFocus()
+			end
 			bs.Visible = bV
 			local b_ = 0
 			if bV then
@@ -6541,19 +6599,20 @@ return function(ctx)
 			bB.CanvasSize = UDim2.fromOffset(0, math.max(b0, 1) * (a3 + 2) - 2)
 			local b3 = a2.Scale.Scale
 			local b4 = a2:_popupHost(aX)
-			local b5 = b4.AbsoluteSize.Y / b3
+			local left, right, top, bottom = popupBounds(b4, b3)
+			availableHeight = math.floor(bottom - top)
 			local b6 = (ba.AbsolutePosition.Y - b4.AbsolutePosition.Y) / b3
-			local b7 = math.max(b5 - (b6 + ba.AbsoluteSize.Y / b3) - 14, b6 - 14) - b_ - 16
+			local verticalPadding = popupPadding.PaddingTop.Offset + popupPadding.PaddingBottom.Offset
+			local b7 = math.max(bottom - (b6 + ba.AbsoluteSize.Y / b3), b6 - top) - 14 - b_ - verticalPadding
 			if b7 >= a3 then
 				b2 = math.min(b2, b7)
+			else
+				b2 = math.min(b2, math.max(a3, bottom - top - 16 - b_ - verticalPadding))
 			end
 			bB.Position = UDim2.fromOffset(0, b_)
 			bB.Size = UDim2.new(1, 0, 0, b2)
 			bT()
-			local b8 = math.max(math.floor(ba.AbsoluteSize.X / b3), options.PopupWidth or 210)
-			local b9 = b4.AbsoluteSize.X / b3
-			b8 = math.min(b8, math.max(b9 - 16, 120))
-			bW = Vector2.new(b8, b_ + b2 + 16)
+			bW = Vector2.new(popupWidth(left, right, b3), b_ + b2 + verticalPadding)
 			br.Size = UDim2.new(1, 0, 0, bW.Y)
 			if not bX then
 				return
@@ -6575,7 +6634,7 @@ return function(ctx)
 					end
 				end
 			end
-			bT()
+			cursor = #bH > 0 and 1 or 0
 		end
 		local b_ = nil
 		local function b0()
@@ -6588,19 +6647,22 @@ return function(ctx)
 					return
 				end
 			end
-			local b3 = b1.AbsoluteSize / b2
+			local left, right, top, bottom = popupBounds(b1, b2)
+			if bD.Open and (popupWidth(left, right, b2) ~= bW.X or math.floor(bottom - top) ~= availableHeight) then
+				bY(true)
+			end
 			local b4 = (ba.AbsolutePosition - b1.AbsolutePosition) / b2
 			local b5 = ba.AbsoluteSize / b2
-			local b6 = math.clamp(b4.X + b5.X, bW.X + 8, math.max(b3.X - 8, bW.X + 8))
+			local b6 = math.clamp(b4.X + b5.X, left + bW.X + 8, math.max(right - 8, left + bW.X + 8))
 			local b7 = b4.Y + b5.Y + 2
-			if b7 + bW.Y > b3.Y - 8 and b4.Y - 2 - bW.Y >= 8 then
+			if b7 + bW.Y > bottom - 8 and b4.Y - 2 - bW.Y >= top + 8 then
 				bn.AnchorPoint = Vector2.new(1, 1)
-				bn.Position = UDim2.fromOffset(b6, b4.Y - 2)
+				bn.Position = UDim2.fromOffset(b6, math.min(b4.Y - 2, bottom - 8))
 				br.AnchorPoint = Vector2.new(0, 1)
 				br.Position = UDim2.fromScale(0, 1)
 			else
 				bn.AnchorPoint = Vector2.new(1, 0)
-				bn.Position = UDim2.fromOffset(b6, b7)
+				bn.Position = UDim2.fromOffset(b6, math.clamp(b7, top + 8, math.max(top + 8, bottom - 8 - bW.Y)))
 				br.AnchorPoint = Vector2.zero
 				br.Position = UDim2.fromScale(0, 0)
 			end
@@ -6614,22 +6676,35 @@ return function(ctx)
 				b3 = nil
 			end
 		end
-		local function b5()
-			bB.CanvasPosition = Vector2.zero
-			if aV then
+		local function moveCursor(index)
+			if #bH == 0 then
 				return
 			end
-			local b6 = bP()
-			if b6 == nil then
-				return
-			end
-			local b7 = table.find(bH, b6)
-			if b7 then
-				bB.CanvasPosition = Vector2.new(0, math.max(0, (b7 - 2) * bJ) * bK())
-			end
+			cursor = math.clamp(index, 1, #bH)
+			local scale = bK()
+			local height = bB.Size.Y.Offset
+			local top = (cursor - 1) * bJ
+			local offset = math.clamp(bB.CanvasPosition.Y / scale, top + a3 - height, top)
+			bB.CanvasPosition = Vector2.new(0, math.clamp(offset, 0, math.max(0, bB.CanvasSize.Y.Offset - height)) * scale)
+			bT()
 		end
+		local function focusSearch()
+			if not bV or isTouch or lastInputIsTouch() then
+				return
+			end
+			local generation = b2
+			task.defer(function()
+				if generation ~= b2 or not bD.Open or blocked() or not bV or not bw.Parent then
+					return
+				end
+				if not bw:IsFocused() and not UserInputService:GetFocusedTextBox() then
+					bw:CaptureFocus()
+				end
+			end)
+		end
+		local handleKey
 		local function b6(b7, immediate)
-			if b7 == bD.Open then
+			if b7 == bD.Open or (b7 and blocked()) then
 				return
 			end
 			bD.Open = b7
@@ -6642,6 +6717,7 @@ return function(ctx)
 					a2._closePopup()
 				end
 				a2._closePopup = bD._close
+				a2._popupKey = handleKey
 				b_ = aX:FindFirstAncestorWhichIsA("ScrollingFrame")
 				if b_ and b_.ScrollingEnabled then
 					b3 = b_
@@ -6654,10 +6730,19 @@ return function(ctx)
 				bZ()
 				bY(true)
 				bS(false)
-				b5()
+				bB.CanvasPosition = Vector2.zero
+				if not aV then
+					local selected = bP()
+					if selected ~= nil then
+						moveCursor(table.find(bH, selected) or 1)
+					end
+				end
 				bX = true
 				bn.Size = UDim2.fromOffset(bW.X, 0)
 				b0()
+				if not bD.Open then
+					return
+				end
 				bn.Visible = true
 				tween(bn, { Size = UDim2.fromOffset(bW.X, bW.Y) }, Motion.Slow, Enum.EasingStyle.Quint)
 				tween(bq, { Transparency = 0 }, Motion.Fast)
@@ -6665,9 +6750,11 @@ return function(ctx)
 				if not b1 then
 					b1 = a2:_listen("Render", b0)
 				end
+				focusSearch()
 			else
 				if a2._closePopup == bD._close then
 					a2._closePopup = nil
+					a2._popupKey = nil
 				end
 				b4()
 				if bw:IsFocused() then
@@ -6685,12 +6772,12 @@ return function(ctx)
 				tween(bn, { Size = UDim2.fromOffset(bW.X, 0) }, Motion.Base, Enum.EasingStyle.Quint)
 				tween(bo, { ImageTransparency = 1 }, Motion.Quick)
 				local b8 = b2
-				task.delay(0.14, function()
+				ctx.UI.afterMotion(0.14, function()
 					if b2 == b8 and not bD.Open then
 						tween(bq, { Transparency = 1 }, Motion.Fast)
 					end
 				end)
-				task.delay(0.21, function()
+				ctx.UI.afterMotion(0.21, function()
 					if b2 == b8 and not bD.Open then
 						bn.Visible = false
 						if b1 then
@@ -6705,9 +6792,38 @@ return function(ctx)
 			b6(false, immediate)
 		end
 		local function b7()
+			if aV then
+				focusSearch()
+			end
 			bS(true)
 			if not bD._premiumLocked then
 				safeCall(options.Callback, bP())
+			end
+		end
+		local function choose(index)
+			if not bD.Open or blocked() then
+				return
+			end
+			local option = bH[index]
+			if option == nil then
+				return
+			end
+			if bE[option] then
+				if not aV and options.AllowNone == false then
+					b6(false)
+					return
+				end
+				bE[option] = nil
+			else
+				if not aV then
+					bE = {}
+				end
+				bE[option] = true
+			end
+			local generation = b2
+			b7()
+			if not aV and generation == b2 then
+				b6(false)
 			end
 		end
 		local function b8()
@@ -6786,7 +6902,7 @@ return function(ctx)
 			local ce = create("UIScale", { Parent = cd })
 			local cf = createLabel({
 				Position = UDim2.fromOffset(aV and 36 or 14, 0),
-				Size = UDim2.new(1, aV and -44 or -46, 1, 0),
+				Size = UDim2.new(1, -labelInset, 1, 0),
 				Text = "",
 				TextSize = Type.Body,
 				TextColor3 = Theme.Text,
@@ -6826,28 +6942,10 @@ return function(ctx)
 				end
 			end)
 			b9.MouseButton1Click:Connect(function()
-				if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
-					return
-				end
-				local ci = cg.Option
-				if ci == nil or not ch() then
-					return
-				end
-				if bE[ci] then
-					if not aV and options.AllowNone == false then
-						b6(false)
-						return
-					end
-					bE[ci] = nil
-				else
-					if not aV then
-						bE = {}
-					end
-					bE[ci] = true
-				end
-				b7()
-				if not aV then
-					b6(false)
+				if cg.Option ~= nil and ch() and bD.Open and not blocked() then
+					cursor = cg.Index
+					bT()
+					choose(cursor)
 				end
 			end)
 			return cg
@@ -6860,12 +6958,13 @@ return function(ctx)
 			local ca = math.ceil(bB.Size.Y.Offset / bJ) + 3
 			for cb = 1, math.max(ca, #bG) do
 				local cc = cb <= ca and b9 + (cb - b9) % ca or 0
-				local cd = cb <= ca and bH[cc] or nil
+				local cd = bH[cc]
 				local ce = bG[cb]
 				if cd == nil then
 					if ce then
 						ce.Frame.Visible = false
 						ce.Option = nil
+						ce.Hover = false
 					end
 				else
 					if not ce then
@@ -6873,6 +6972,10 @@ return function(ctx)
 						bG[cb] = ce
 					end
 					ce.Frame.Position = UDim2.fromOffset(0, (cc - 1) * bJ)
+					ce.Index = cc
+					local highlighted = cursor == cc
+					local changed = highlighted ~= ce.Highlighted
+					ce.Highlighted = highlighted
 					local cf = bO(cd)
 					local cg = ce.Option ~= cd
 					if cg or ce.Text ~= cf then
@@ -6882,7 +6985,10 @@ return function(ctx)
 					if cg then
 						ce.Option = cd
 						ce.On = nil
+						ce.Hover = false
 						bR(ce, false)
+					elseif changed then
+						bQ(ce, Motion.Quick)
 					end
 					ce.Frame.Visible = true
 				end
@@ -6891,16 +6997,22 @@ return function(ctx)
 		bB:GetPropertyChangedSignal("CanvasPosition"):Connect(bT)
 		local function b9()
 			table.clear(bI)
+			widestOption = nil
 			for _, cb in ipairs(bG) do
 				cb.Option = nil
 			end
+			if #aW <= (options.SearchAfter or 0) then
+				bF = ""
+				bw.Text = ""
+			end
+			bB.CanvasPosition = Vector2.zero
 			bZ()
 			if bD.Open then
 				bY(false)
 			end
 		end
 		bz.MouseButton1Click:Connect(function()
-			if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
+			if not bD.Open or blocked() then
 				return
 			end
 			for _, cb in ipairs(bH) do
@@ -6909,7 +7021,7 @@ return function(ctx)
 			b7()
 		end)
 		bA.MouseButton1Click:Connect(function()
-			if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
+			if not bD.Open or blocked() then
 				return
 			end
 			bE = {}
@@ -7008,7 +7120,7 @@ return function(ctx)
 			return aX:FindFirstAncestorWhichIsA("ScrollingFrame")
 		end)
 		a7.MouseButton1Click:Connect(function()
-			if bD._premiumLocked or bD.Disabled or bD._dependDisabled then
+			if blocked() then
 				return
 			end
 			if cb() then
@@ -7028,7 +7140,11 @@ return function(ctx)
 			end
 		end)
 		bw:GetPropertyChangedSignal("Text"):Connect(function()
-			bF = string.lower(bw.Text)
+			local query = string.lower(bw.Text)
+			if query == bF then
+				return
+			end
+			bF = query
 			bB.CanvasPosition = Vector2.zero
 			bZ()
 			if bD.Open then
@@ -7046,19 +7162,69 @@ return function(ctx)
 				bn:Destroy()
 			end,
 		}
-		a2:_listen("Began", function(cc)
-			if not bD.Open then
+		-- A single Return can reach both InputBegan and FocusLost, in either
+		-- order. Pair those notifications without throttling repeated keys.
+		local lastSubmit
+		local function submit(input, fromSearch)
+			if not bD.Open or blocked() then
 				return
 			end
-			if cc.KeyCode == Enum.KeyCode.Escape then
-				b6(false)
-			elseif isPressInput(cc) then
+			if lastSubmit and lastSubmit.generation == b2 and lastSubmit.fromSearch ~= fromSearch
+				and (lastSubmit.input == input or not input or not lastSubmit.input) then
+				lastSubmit = nil
+				focusSearch()
+				return
+			end
+			local current = { input = input, fromSearch = fromSearch, generation = b2 }
+			lastSubmit = current
+			task.defer(function()
+				if lastSubmit == current then
+					lastSubmit = nil
+				end
+			end)
+			if cursor == 0 then
+				focusSearch()
+			end
+			choose(cursor)
+		end
+		bw.FocusLost:Connect(function(entered, input)
+			if entered then
+				submit(input, true)
+			end
+		end)
+		a2:_listen("Began", function(cc)
+			if not bD.Open or blocked() then
+				return
+			end
+			if isPressInput(cc) then
 				local cd = getMousePosition()
 				if not pointInFrame(cd, bn) and not pointInFrame(cd, a7) then
 					b6(false)
 				end
 			end
 		end, bD)
+		handleKey = function(cc)
+			if not bD.Open or blocked() or cc.UserInputType ~= Enum.UserInputType.Keyboard then return false end
+			local key = cc.KeyCode
+			local enter = key == Enum.KeyCode.Return or key == Enum.KeyCode.KeypadEnter
+			if not enter and key ~= Enum.KeyCode.Up and key ~= Enum.KeyCode.Down and key ~= Enum.KeyCode.Escape then
+				return
+			end
+			local focused = UserInputService:GetFocusedTextBox()
+			if focused and focused ~= bw then
+				return
+			end
+			a2._consumedKey = key
+			a2._consumedAt = os.clock()
+			if key == Enum.KeyCode.Escape then
+				b6(false)
+			elseif enter then
+				submit(cc, false)
+			else
+				moveCursor(cursor + (key == Enum.KeyCode.Up and -1 or 1))
+			end
+			return true
+		end
 		b9()
 		bS(false)
 		task.defer(bm, true)
@@ -7435,7 +7601,7 @@ return function(ctx)
 			if bs then
 				a4.Visible = true
 			else
-				task.delay(0.35, function()
+				ctx.UI.afterMotion(0.35, function()
 					if not bj.Open then
 						a4.Visible = false
 					end
@@ -7861,7 +8027,7 @@ return function(ctx)
 			bd[bu], bd[bv] = bd[bv], bd[bu]
 			bk(false)
 			tween(bs.Stroke, { Color = Theme.Accent }, Motion.Fast)
-			task.delay(0.18, function()
+			ctx.UI.afterMotion(0.18, function()
 				if bs ~= bf then
 					tween(bs.Stroke, { Color = Theme.Stroke }, Motion.Slow)
 				end
@@ -7951,7 +8117,7 @@ return function(ctx)
 			tween(bB.Stroke, { Color = Theme.Stroke }, Motion.Calm)
 			tween(bB.Scale, { Scale = 1 }, Motion.Base)
 			bb(bB.GripIcon, Theme.Muted, 0, 0.25)
-			task.delay(0.22, function()
+			ctx.UI.afterMotion(0.22, function()
 				if bB ~= bf then
 					bB.Frame.ZIndex = 1
 				end
@@ -8524,6 +8690,7 @@ return function(ctx)
 		local b1 = false
 		local b2 = 0
 		local function b3(b4, b5)
+			b5 = b5 or ctx.UI.reducedMotion()
 			b4 = b4 == true
 			if b4 == b1 then
 				return
@@ -8814,7 +8981,7 @@ return function(ctx)
 			ct(cx)
 		end
 		function ct(cv)
-			task.delay(0.5, function()
+			ctx.UI.afterMotion(0.5, function()
 				if b7 == cv then
 					cn = false
 				end
@@ -8924,7 +9091,7 @@ return function(ctx)
 			)
 			tween(cA, { Scale = 1 }, Motion.Base)
 			tween(cB, { ImageTransparency = 1 }, Motion.Slow)
-			task.delay(0.37, cD)
+			ctx.UI.afterMotion(0.37, cD)
 		end
 		bQ.InputBegan:Connect(function(cw)
 			if not b6 and bU and not isTouch and isPressInput(cw) then
@@ -9322,10 +9489,7 @@ return function(ctx)
 		local rememberedCenter, settleDock, interruptPopout, releaseLift, panelScale, shadow, dockLabel
 		local popped = false
 		local function motion(duration)
-			local ok, reduced = pcall(function()
-				return ctx.Services.GuiService.ReducedMotionEnabled
-			end)
-			return ok and reduced and Motion.Instant or duration
+			return ctx.UI.reducedMotion() and Motion.Instant or duration
 		end
 		local suppressedActivation = setmetatable({}, { __mode = "k" })
 		local function cancelHeaderDrag()
@@ -10336,6 +10500,7 @@ return function(ctx)
 	Container.CreateSubTab = Container.SubTab
 	Container.AddSubTab = Container.SubTab
 	function Container:SelectSubTab(bX, bY)
+		bY = bY or ctx.UI.reducedMotion()
 		if type(bX) ~= "table" then
 			for bZ, b_ in ipairs(self._subTabs or {}) do
 				if b_.Name == bX or bZ == bX then
@@ -10949,9 +11114,12 @@ return function(ctx)
 			if not b4 then
 				return
 			end
-			local b5, b6 = bR:LoadConfig(b4)
-			bY()
-			bW(b5, b5 and "Config loaded" or "Load failed", b5 and b4 or tostring(b6))
+			local ok, err = bR:LoadConfig(b4, false, function(applied, reason)
+				if not isLive() then return end
+				bY()
+				bW(applied, applied and "Config loaded" or "Load failed", applied and b4 or tostring(reason))
+			end)
+			if not ok then bW(false, "Load failed", tostring(err)) end
 		end
 		function bS:Delete(b4)
 			if not isLive() then return end
@@ -11012,18 +11180,21 @@ return function(ctx)
 				ConfirmText = "Reset",
 				Callback = function()
 					if not isLive() then return end
-					bR:ResetConfig()
-					local b4 = bR:ClearWorkspace()
-					bR:_applyDefaultTheme()
-					bT:Set(nil, true)
-					bS:Refresh()
-					if not bV._destroyed then bV:Set("All accounts", true) end
-					bW(
-						b4,
-						b4 and "Settings reset" or "Reset incomplete",
-						b4 and "Everything is back to its default"
-							or "Some files in " .. bR.ConfigFolder .. " could not be deleted"
-					)
+					bR:ResetConfig(false, function(applied, reason)
+						if not isLive() then return end
+						if not applied then
+							bW(false, "Reset incomplete", tostring(reason))
+							return
+						end
+						local cleared = bR:ClearWorkspace()
+						bR:_applyDefaultTheme()
+						bT:Set(nil, true)
+						bS:Refresh()
+						if not bV._destroyed then bV:Set("All accounts", true) end
+						bW(cleared, cleared and "Settings reset" or "Reset incomplete",
+							cleared and "Everything is back to its default"
+								or "Some files in " .. bR.ConfigFolder .. " could not be deleted")
+					end)
 				end,
 			})
 		end
@@ -11108,19 +11279,19 @@ return function(ctx)
 			end
 			local function b8()
 				if not isLive() then return end
-				local b9, ca = bR:ImportConfig(b4, b7, true)
-				if b9 then
-					if not b2._destroyed then b2:Set("") end
-					if b7 then
-						b1:Set("")
-						b3(b7)
+				local ok, err = bR:ImportConfig(b4, b7, true, function(applied, reason)
+					if not isLive() then return end
+					if applied then
+						if not b2._destroyed then b2:Set("") end
+						if b7 then
+							b1:Set("")
+							b3(b7)
+						end
 					end
-				end
-				bW(
-					b9,
-					b9 and "Config imported" or "Import failed",
-					b9 and (b7 or "Applied to current settings") or tostring(ca)
-				)
+					bW(applied, applied and "Config imported" or "Import failed",
+						applied and (b7 or "Applied to current settings") or tostring(reason))
+				end)
+				if not ok then bW(false, "Import failed", tostring(err)) end
 			end
 			if b6.Folder and b6.Folder ~= bR.ConfigFolder then
 				bR:Confirm({
@@ -11828,7 +11999,7 @@ return function(ctx)
 					}
 				)
 				addCorner(b9, UDim.new(1, 0))
-				if options.Pulse ~= false then
+				if options.Pulse ~= false and not ctx.UI.reducedMotion() then
 					TweenService:Create(
 						ca,
 						TweenInfo.new(1.4, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, -1),
@@ -11929,7 +12100,8 @@ return function(ctx)
 			local ck = toneColor(b4.Tone)
 			local cl = cg and Motion.Calm or Motion.Instant
 			local cm = not cc and Library._color(b4.Color) or Theme.Text
-			if not cc and not (cj and cg and options.Flash ~= false) then
+			local flash = cj and cg and not cc and options.Flash ~= false and not ctx.UI.reducedMotion()
+			if not cc and not flash then
 				tween(b6, { TextColor3 = cm }, cl)
 			end
 			if b7 then
@@ -11944,7 +12116,7 @@ return function(ctx)
 			if cb then
 				tween(cb, { BackgroundColor3 = ck }, cl)
 			end
-			if cj and cg and not cc and options.Flash ~= false then
+			if flash then
 				tween(b6, { TextColor3 = Theme.Accent }, Motion.Fast)
 				task.delay(0.1, function()
 					if b6.Parent then
@@ -13875,7 +14047,7 @@ return function(ctx)
 			cp.Rows[c3] = type(c4) == "table" and c4 or { c4 }
 			c_()
 			for _, c6 in ipairs(ct) do
-				if c6.Index == c3 and c6.Frame.Visible then
+				if c6.Index == c3 and c6.Frame.Visible and not ctx.UI.reducedMotion() then
 					local c7 = c6.Highlighted and Theme.Accent or Theme.Surface3
 					tween(c6.Frame, { BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.7 }, Motion.Fast)
 					task.delay(0.1, function()
@@ -14307,6 +14479,8 @@ return function(ctx)
 		local function bb(bc)
 			local bd = bc == "Began" or bc == "Changed"
 			return function(...)
+				-- Navigation belongs to the active popup, even if a Keybind registered first.
+				if bc == "Began" and a7._popupKey and a7._popupKey(...) then return end
 				for _, be in ipairs(a7._inputListeners[bc]) do
 					local bf = be.owner
 					if not (bd and bf and (bf._premiumLocked or bf.Disabled or bf._dependDisabled)) then
@@ -15716,6 +15890,7 @@ return function(ctx)
 		tween(b0, { CanvasPosition = Vector2.new(0, math.max(0, b6)) }, Motion.Slow, Enum.EasingStyle.Quint)
 	end
 	function Window:_closePopups(immediate)
+		immediate = immediate or ctx.UI.reducedMotion()
 		if self._closePopup then
 			self._closePopup(immediate)
 		end
@@ -15778,7 +15953,7 @@ return function(ctx)
 		b1.Visible = true
 		self._bodyAlpha = b_
 		tween(b1, { GroupTransparency = b_ }, b0)
-		task.delay(b0 + 0.03, function()
+		ctx.UI.afterMotion(b0 + 0.03, function()
 			if self._fadeGeneration == b3 and b_ <= 0 and not self._destroyed then
 				b2.Parent = self.Root
 				b1.Visible = false
@@ -15808,7 +15983,7 @@ return function(ctx)
 			b2.Position = UDim2.fromOffset(0, 0)
 			b2.Visible = true
 			tween(b2, { GroupTransparency = 1, Position = UDim2.fromOffset(0, -6) }, Motion.Base, Enum.EasingStyle.Quint)
-			task.delay(0.18, function()
+			ctx.UI.afterMotion(0.18, function()
 				if self._transitionGeneration == b1 then
 					self:_settleOut()
 				end
@@ -15828,7 +16003,7 @@ return function(ctx)
 		b2.Parent = self._inLayer
 		self._inPage = b2
 		fadeInLayer(self._inLayer)
-		task.delay(0.32, function()
+		ctx.UI.afterMotion(0.32, function()
 			if self._transitionGeneration == b1 then
 				self:_settleIn()
 			end
@@ -15932,7 +16107,7 @@ return function(ctx)
 			cf()
 			return
 		end
-		task.delay(0.24, cf)
+		ctx.UI.afterMotion(0.24, cf)
 	end
 	Window.Unload = Window.Destroy
 	function Library:Destroy()
@@ -16114,6 +16289,9 @@ return function(ctx)
 			end
 		elseif bj == "Dropdown" then
 			bg:Set(bk, bi)
+		elseif bj == "Status" then
+			-- Status:Set(value, max) has no silent parameter.
+			bg:Set(bk)
 		elseif bj == "Toggle" then
 			if type(bk) == "boolean" then
 				bg:Set(bk, bi)
@@ -16198,48 +16376,82 @@ return function(ctx)
 	function Window:SetLoadingOrder(bi)
 		self._loadingOrder = type(bi) == "table" and bi or nil
 	end
-	function Window:_applyFlags(bi, bj)
-		bj = bj == true
-		self._pendingFlags = {}
-		local bk = self._ignoreFlags or {}
-		local bl = self._loadingOrder or Library.LoadingOrder
-		local own = ownedFlags(self)
-		local bm = {}
-		for bn, bo in pairs(bi) do
-			if not bk[bn] then
-				local bp = own[bn]
-				if bp and type(bp.Set) == "function" then
-					if entryMatchesType(bp, bo) then
-						-- Default type names retain their meaning even for flags named e.g. "Toggle".
-						local namedRank = not table.find(defaultTypes, bn) and table.find(bl, bn)
-						table.insert(bm, {
-							Element = bp, Entry = bo, Name = bn,
-							Rank = namedRank or table.find(bl, bp._type) or 0,
-							Order = registrationOrder[bp] or math.huge,
+	-- One writer per window. A callback may yield (including trusted GUI dispatch)
+	-- or start another load. Finish that callback before applying the latest request.
+	local function drainFlags(window)
+		window._flagsScheduled = nil
+		window._applyingFlags = true
+		while window._flagBatch and not window._destroyed do
+			local batch = window._flagBatch
+			window._flagBatch = nil
+			local pending = window._pendingFlags
+			local own = ownedFlags(window)
+			local order = window._loadingOrder or Library.LoadingOrder
+			local ready = {}
+			for name, item in pairs(pending) do
+				local element = own[name]
+				if element and type(element.Set) == "function" then
+					if entryMatchesType(element, item.Entry) then
+						-- Default type names remain type selectors even for flags named "Toggle".
+						local namedRank = not table.find(defaultTypes, name) and table.find(order, name)
+						table.insert(ready, {
+							Element = element, Name = name, Item = item,
+							Rank = namedRank or table.find(order, element._type) or 0,
+							Order = registrationOrder[element] or math.huge,
 						})
+					else
+						pending[name] = nil
 					end
-				elseif type(bo) == "table" then
-					self._pendingFlags[bn] = { Entry = bo, Silent = bj }
+				end
+			end
+			table.sort(ready, function(a, b)
+				if a.Rank ~= b.Rank then return a.Rank < b.Rank end
+				if a.Order ~= b.Order then return a.Order < b.Order end
+				return a.Name < b.Name
+			end)
+			for _, flag in ipairs(ready) do
+				if window._destroyed or window._pendingFlags ~= pending then break end
+				if not flag.Element._destroyed and own[flag.Name] == flag.Element then
+					pending[flag.Name] = nil
+					local ok, err = pcall(applyFlag, flag.Element, flag.Item.Entry, flag.Item.Silent)
+					if not ok then batch.Error = batch.Error or tostring(err) end
+				end
+			end
+			if window._pendingFlags == pending and not window._destroyed then
+				if window._flagBatch then
+					-- A dependent control registered during a yielding callback.
+					window._flagBatch = batch
+				elseif batch.Notify then
+					window:_configChanged()
+					if window._pendingFlags == pending and not window._destroyed then
+						safeCall(batch.Done, batch.Error == nil, batch.Error)
+					end
 				end
 			end
 		end
-		table.sort(bm, function(a, b)
-			if a.Rank ~= b.Rank then
-				return a.Rank < b.Rank
+		window._applyingFlags = nil
+	end
+	local function scheduleFlags(window, immediate)
+		if window._applyingFlags then return end
+		if immediate then
+			drainFlags(window)
+		elseif not window._flagsScheduled then
+			window._flagsScheduled = true
+			task.defer(function()
+				if window._flagsScheduled and not window._applyingFlags then drainFlags(window) end
+			end)
+		end
+	end
+	function Window:_applyFlags(flags, silent, done, reset)
+		local pending = {}
+		for name, entry in pairs(flags) do
+			if type(entry) == "table" and (reset or not (self._ignoreFlags and self._ignoreFlags[name])) then
+				pending[name] = { Entry = entry, Silent = silent == true }
 			end
-			if a.Order ~= b.Order then
-				return a.Order < b.Order
-			end
-			return a.Name < b.Name
-		end)
-		-- Keep yielding callbacks (including trusted GUI dispatch) in the same coroutine.
-		task.defer(function()
-			for _, item in ipairs(bm) do
-				if not self._destroyed and not item.Element._destroyed and ownedFlags(self)[item.Name] == item.Element then
-					pcall(applyFlag, item.Element, item.Entry, bj)
-				end
-			end
-		end)
+		end
+		self._pendingFlags = pending
+		self._flagBatch = { Notify = true, Done = done }
+		scheduleFlags(self, reset)
 	end
 	function Window:_flagCreated(bi, bj)
 		local own = windowFlags[self]
@@ -16255,19 +16467,10 @@ return function(ctx)
 		if ok then
 			bj._defaultEntry = bl
 		end
-		local bm = self._pendingFlags and self._pendingFlags[bi]
-		if not bm then
-			return
+		if self._pendingFlags and self._pendingFlags[bi] then
+			self._flagBatch = self._flagBatch or {}
+			scheduleFlags(self)
 		end
-		task.defer(function()
-			if self._destroyed or self._pendingFlags[bi] ~= bm or ownedFlags(self)[bi] ~= bj or bj._destroyed then
-				return
-			end
-			self._pendingFlags[bi] = nil
-			if entryMatchesType(bj, bm.Entry) then
-				pcall(applyFlag, bj, bm.Entry, bm.Silent)
-			end
-		end)
 	end
 	function Window:_configChanged()
 		for _, bj in ipairs(self._configListeners) do
@@ -16409,7 +16612,7 @@ return function(ctx)
 		end
 		return br, bs
 	end
-	function Window:LoadConfig(bq, br)
+	function Window:LoadConfig(bq, br, done)
 		bq = bq or self.ConfigName
 		if not bq then
 			return false, "no config name"
@@ -16418,10 +16621,9 @@ return function(ctx)
 		if not bs then
 			return false, bt
 		end
-		self:_applyFlags(bs, br)
 		self.ConfigName = bq
 		self.LoadedConfig = bq
-		self:_configChanged()
+		self:_applyFlags(bs, br, done)
 		return true
 	end
 	function Window:DeleteConfig(bq)
@@ -16501,14 +16703,12 @@ return function(ctx)
 		end)
 		return bq
 	end
-	function Window:ResetConfig(bq)
-		self._pendingFlags = {}
-		for _, bs in pairs(ownedFlags(self)) do
-			if bs._defaultEntry and type(bs.Set) == "function" then
-				pcall(applyFlag, bs, bs._defaultEntry, bq == true)
-			end
+	function Window:ResetConfig(silent, done)
+		local defaults = {}
+		for name, control in pairs(ownedFlags(self)) do
+			if type(control.Set) == "function" then defaults[name] = control._defaultEntry end
 		end
-		self:_configChanged()
+		self:_applyFlags(defaults, silent, done, true)
 		return true
 	end
 	local function clearFolder(br)
@@ -16562,7 +16762,7 @@ return function(ctx)
 	function Window:DecodeConfig(br)
 		return parseConfigCode(br)
 	end
-	function Window:ImportConfig(br, bs, bt)
+	function Window:ImportConfig(br, bs, bt, done)
 		local bu, bv = parseConfigCode(br)
 		if not bu then
 			return false, bv
@@ -16582,12 +16782,11 @@ return function(ctx)
 				return false, bx
 			end
 		end
-		self:_applyFlags(bu)
 		if bs then
 			self.ConfigName = bs
 			self.LoadedConfig = bs
 		end
-		self:_configChanged()
+		self:_applyFlags(bu, false, done)
 		return true, nil, bs
 	end
 	local function readTextFile(bs)
@@ -16628,8 +16827,10 @@ return function(ctx)
 		for bw, bx in pairs(bu) do
 			bv[bw] = bx
 		end
-		ensureFolder(self.ConfigFolder)
-		return pcall(writefile, configSettingsPath(self), HttpService:JSONEncode(bv))
+		return pcall(function()
+			ensureFolder(self.ConfigFolder)
+			writefile(configSettingsPath(self), HttpService:JSONEncode(bv))
+		end)
 	end
 	local function autoloadPath(bv, bw)
 		if bw == "Account" then
@@ -16693,24 +16894,36 @@ return function(ctx)
 	function Window:GetAutoExecute()
 		return self:_readConfigSettings().AutoExecute == true
 	end
-	function Window:SetAutoExecute(bv)
-		local ok, res = self:_writeConfigSettings({ AutoExecute = bv == true })
-		self:_syncAutoExecuteFile()
-		return ok, res
+	function Window:SetAutoExecute(enabled)
+		local previous = self:GetAutoExecute()
+		enabled = enabled == true
+		local ok, err = self:_writeConfigSettings({ AutoExecute = enabled })
+		if not ok then return false, err end
+		ok, err = self:_syncAutoExecuteFile(enabled)
+		if not ok and previous ~= enabled then
+			local restored, reason = self:_writeConfigSettings({ AutoExecute = previous })
+			if not restored then
+				return false, tostring(err) .. " (settings rollback failed: " .. tostring(reason) .. ")"
+			end
+		end
+		return ok, err
 	end
-	function Window:_syncAutoExecuteFile()
-		if not hasFileApi() then
-			return false
-		end
+	function Window:_syncAutoExecuteFile(enabled)
+		if not hasFileApi() then return false, "file API unavailable" end
+		if enabled == nil then enabled = self:GetAutoExecute() end
 		local path = "autoexec/ORVYNT.lua"
-		if self:GetAutoExecute() then
-			ensureFolder("autoexec")
-			return pcall(writefile, path, "loadstring(game:HttpGet(\"https://raw.githubusercontent.com/xFract/ORVYNT-dist/main/Loader.lua\"))()\n")
-		end
-		if type(delfile) == "function" and isfile(path) then
-			return pcall(delfile, path)
-		end
-		return false
+		return pcall(function()
+			if enabled then
+				ensureFolder("autoexec")
+				local loader = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/xFract/ORVYNT-dist/main/Loader.lua"))()\n'
+				writefile(path, loader)
+				assert(isfile(path) and readfile(path):gsub("\r\n", "\n") == loader, "could not verify " .. path)
+			elseif isfile(path) then
+				assert(type(delfile) == "function", "file deletion unavailable")
+				delfile(path)
+				assert(not isfile(path), "could not remove " .. path)
+			end
+		end)
 	end
 	function Window:LoadAutoload(bv)
 		if self._autoloaded then
@@ -16721,17 +16934,16 @@ return function(ctx)
 		if not bw then
 			return false, "no autoload config"
 		end
-		local bx, by = self:LoadConfig(bw, bv)
-		pcall(
-			self.Notify,
-			self,
-			{
+		local function notify(bx, by)
+			pcall(self.Notify, self, {
 				Title = bx and "Autoload" or "Autoload failed",
 				Content = bx and ("Loaded config %q"):format(bw) or tostring(by),
 				Type = bx and "Success" or "Error",
 				Duration = 3,
-			}
-		)
+			})
+		end
+		local bx, by = self:LoadConfig(bw, bv, notify)
+		if not bx then notify(false, by) end
 		return bx, by
 	end
 	local function themesFolder(by)
@@ -17645,6 +17857,7 @@ return function(ctx)
 		return a7
 	end
 	local function popIn(a7, a8, a9)
+		if ctx.UI.reducedMotion() then return end
 		if not a7.Visible and not a9 then
 			return
 		end
@@ -17695,7 +17908,7 @@ return function(ctx)
 		end
 		self._introDone = true
 		self:_refreshBackdrop(true)
-		task.delay(0.4, function()
+		ctx.UI.afterMotion(0.4, function()
 			self:_refreshToggleButton()
 		end)
 		task.delay(1.5, function()
@@ -17735,7 +17948,7 @@ return function(ctx)
 			popIn(bc._button, 0.1 + bb * 0.05, true)
 		end
 		self.Indicator.Visible = false
-		task.delay(0.15 + #self.Tabs * 0.05, function()
+		ctx.UI.afterMotion(0.15 + #self.Tabs * 0.05, function()
 			if self.CurrentTab then
 				self:_placeIndicator(self.CurrentTab)
 			end
@@ -17950,7 +18163,7 @@ return function(ctx)
 			end
 			bq.Text = math.floor(bu.Size.X.Scale * 100 + 0.5) .. "%"
 			for _, by in ipairs(br) do
-				if by.State == "active" then
+				if by.State == "active" and not ctx.UI.reducedMotion() then
 					by.Spinner.Rotation = (by.Spinner.Rotation + bw * 360) % 360
 				end
 			end
@@ -18478,6 +18691,7 @@ return function(ctx)
 		return bY
 	end
 	function Window:_flash(bX, bY)
+		if ctx.UI.reducedMotion() then return end
 		for _, b_ in ipairs({ "SearchFlash", "SearchGlow" }) do
 			local b0 = bX:FindFirstChild(b_)
 			if b0 then
@@ -18884,7 +19098,7 @@ return function(ctx)
 				end
 				tween(b6, { Size = UDim2.fromOffset(ch.X, 0) }, Motion.Quick, Enum.EasingStyle.Quint)
 				tween(b7, { ImageTransparency = 1 }, Motion.Fast)
-				task.delay(0.19, function()
+				ctx.UI.afterMotion(0.19, function()
 					if cg == cq and not cf then
 						b6.Visible = false
 						b9.Transparency = 1
@@ -19436,9 +19650,13 @@ return function(ctx)
 		end
 		b9(0)
 		b4.MouseButton1Click:Connect(function()
+			local ok, changed, err = pcall(b3, not b8)
+			if not ok or changed == false then
+				self:Notify({ Title = b1 .. " update failed", Content = tostring(ok and err or changed), Type = "Error" })
+				return
+			end
 			b8 = not b8
-			b9(0.2)
-			safeCall(b3, b8)
+			b9(Motion.Base)
 		end)
 		return b4
 	end
@@ -19545,10 +19763,17 @@ return function(ctx)
 			self:SetHideAvatar(cb)
 		end)
 		self:_homeToggleChip(b7, 5, "play", "AutoExecute", self:GetAutoExecute(), function(cb)
-			self:SetAutoExecute(cb)
+			return self:SetAutoExecute(cb)
 		end)
 		if self:GetAutoExecute() then
-			self:_syncAutoExecuteFile()
+			local ok, err = self:_syncAutoExecuteFile()
+			if not ok then
+				task.defer(function()
+					if not self._destroyed then
+						self:Notify({ Title = "AutoExecute sync failed", Content = tostring(err), Type = "Error" })
+					end
+				end)
+			end
 		end
 		local function fitChips()
 			local scale = math.max(self.Scale.Scale, 0.05)
@@ -20409,7 +20634,7 @@ return function(ctx)
 			tween(b6, { Position = UDim2.new(0.5, 0, 0.5, 8), GroupTransparency = 1 }, Motion.Quick, Enum.EasingStyle.Quint)
 			tween(b8, { Scale = 0.96 }, Motion.Quick, Enum.EasingStyle.Quint)
 			tween(b7, { Transparency = 1 }, Motion.Fast)
-			task.delay(0.2, function()
+			ctx.UI.afterMotion(0.2, function()
 				b4:Destroy()
 			end)
 		end
@@ -20935,7 +21160,6 @@ end
 -- Modal Dialog / Confirm and toast notifications.
 -- Generated from work/library-minified.lua by work/refactor/split.mjs; see src/README.md.
 return function(ctx)
-	local Type = ctx.Type
 	local Radius = ctx.Radius
 	local Motion = ctx.Motion
 	local Space = ctx.Space
@@ -20957,68 +21181,94 @@ return function(ctx)
 	local tween = ctx.UI.tween
 	local Window = ctx.Window
 
+	-- Measure once without the visible label's wrapping, ellipsis or animated UIScale.
+	local function textBounds(label, width)
+		local ok, bounds = pcall(function()
+			local params = Instance.new("GetTextBoundsParams")
+			params.Text = label.Text
+			params.Font = label.FontFace
+			params.Size = label.TextSize
+			params.Width = width or 10000
+			return game:GetService("TextService"):GetTextBoundsAsync(params)
+		end)
+		return ok and bounds or label.TextBounds
+	end
+	local function textWidth(label)
+		return math.ceil(textBounds(label).X) + Space.Tight
+	end
+
 	function Window:Dialog(options)
 		options = normalizeOptions(options, { Text = "Content", Message = "Content" })
 		if self._dialog then
 			self._dialog.Close()
 		end
 		self:_closePopups(true)
-		local b0 = 300
-		local b1 = 18
-		local b2 = create(
-			"TextButton",
-			{
-				Size = UDim2.fromScale(1, 1),
-				BackgroundColor3 = Color3.new(0, 0, 0),
-				BackgroundTransparency = 1,
-				Text = "",
-				AutoButtonColor = false,
-				ZIndex = 40,
-				Parent = self.Body,
-			}
-		)
-		local b3 = create(
-			"Frame",
-			{
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.new(0.5, 0, 0.5, 10),
-				Size = UDim2.fromOffset(b0, 120),
-				BackgroundColor3 = Theme.Background,
-				BackgroundTransparency = 1,
-				BorderSizePixel = 0,
-				ZIndex = 41,
-				Parent = b2,
-			}
-		)
-		addCorner(b3, UDim.new(0, Radius.Large))
-		local b4 = addStroke(b3, Theme.Stroke, 1)
-		local b6 = create("UIScale", { Scale = 0.94, Parent = b3 })
-		local b7 = {}
-		local b8 = 0
+		local inset = 18
+		local buttonHeight = ctx.UI.isTouch and 48 or 40
+		local backdrop = create("TextButton", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Color3.new(0, 0, 0),
+			BackgroundTransparency = 1,
+			Text = "",
+			AutoButtonColor = false,
+			ZIndex = 40,
+			Parent = self.Body,
+		})
+		local card = create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, 10),
+			Size = UDim2.fromOffset(300, 120),
+			BackgroundColor3 = Theme.Background,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Active = true,
+			ZIndex = 41,
+			Parent = backdrop,
+		})
+		addCorner(card, UDim.new(0, Radius.Large))
+		local stroke = addStroke(card, Theme.Stroke, 1)
+		local scale = create("UIScale", { Scale = 0.94, Parent = card })
+		local fades = {}
+		local iconWidth = 0
 		if options.Icon then
-			local b9, ca = createIcon(b3, options.Icon, Theme.Accent, UDim2.new(0, b1, 0, b1 + 9))
-			ca.ImageTransparency = 1
-			b9.ZIndex = 42
-			ca.ZIndex = 42
-			table.insert(b7, { ca, "ImageTransparency", 0 })
-			b8 = 24
+			local holder, icon = createIcon(card, options.Icon, Theme.Accent, UDim2.fromOffset(inset, inset + 11))
+			icon.ImageTransparency = 1
+			holder.ZIndex = 42
+			icon.ZIndex = 42
+			table.insert(fades, { icon, "ImageTransparency", 0 })
+			iconWidth = Space.Wide
 		end
-		local b9 = createLabel({
-			Position = UDim2.fromOffset(b1 + b8, b1),
-			Size = UDim2.new(1, -(b1 * 2 + b8), 0, 20),
+		local title = createLabel({
+			Position = UDim2.fromOffset(inset + iconWidth, inset),
+			Size = UDim2.new(1, -(inset * 2 + iconWidth), 0, 22),
 			Text = options.Title or "Are you sure?",
 			TextSize = Type.Heading,
+			TextWrapped = true,
+			TextTruncate = Enum.TextTruncate.AtEnd,
 			TextTransparency = 1,
 			ZIndex = 42,
-			Parent = b3,
+			Parent = card,
 		})
-		table.insert(b7, { b9, "TextTransparency", 0 })
-		local ca = 0
+		table.insert(fades, { title, "TextTransparency", 0 })
+		local scroll, content
 		if options.Content then
-			local cb = createLabel({
-				Position = UDim2.fromOffset(b1, b1 + 24),
-				Size = UDim2.new(1, -b1 * 2, 0, 0),
-				AutomaticSize = Enum.AutomaticSize.Y,
+			scroll = create("ScrollingFrame", {
+				Name = "DialogContent",
+				Size = UDim2.new(1, -inset * 2, 0, 16),
+				CanvasSize = UDim2.new(),
+				ScrollingDirection = Enum.ScrollingDirection.Y,
+				ScrollBarThickness = Space.Tight,
+				ScrollBarImageColor3 = Theme.Muted,
+				ScrollBarImageTransparency = 1,
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				ClipsDescendants = true,
+				Active = true,
+				ZIndex = 42,
+				Parent = card,
+			})
+			content = createLabel({
+				Size = UDim2.new(1, -Space.Base, 0, 0),
 				Text = options.Content,
 				TextSize = Type.Body,
 				FontFace = Fonts.Regular,
@@ -21028,153 +21278,233 @@ return function(ctx)
 				TextTruncate = Enum.TextTruncate.None,
 				TextYAlignment = Enum.TextYAlignment.Top,
 				ZIndex = 42,
-				Parent = b3,
+				Parent = scroll,
 			})
-			table.insert(b7, { cb, "TextTransparency", 0 })
-			ca = math.max(cb.TextBounds.Y, 16) + 6
-			cb:GetPropertyChangedSignal("TextBounds"):Connect(function()
-				local cc = math.max(cb.TextBounds.Y, 16) + 6
-				if cc ~= ca then
-					ca = cc
-					b3.Size = UDim2.fromOffset(b0, b1 + 24 + ca + 12 + 34 + b1)
-					local cd = b3:FindFirstChild("ButtonRow")
-					if cd then
-						cd.Position = UDim2.fromOffset(b1, b1 + 24 + ca + 12)
-					end
-				end
-			end)
+			table.insert(fades, { scroll, "ScrollBarImageTransparency", 0.4 })
+			table.insert(fades, { content, "TextTransparency", 0 })
 		end
-		local cb = create(
-			"Frame",
-			{
-				Name = "ButtonRow",
-				Position = UDim2.fromOffset(b1, b1 + 24 + ca + 12),
-				Size = UDim2.new(1, -b1 * 2, 0, 34),
-				BackgroundTransparency = 1,
-				ZIndex = 42,
-				Parent = b3,
-			}
-		)
-		create(
-			"UIListLayout",
-			{
-				FillDirection = Enum.FillDirection.Horizontal,
-				HorizontalAlignment = Enum.HorizontalAlignment.Right,
-				SortOrder = Enum.SortOrder.LayoutOrder,
-				Padding = UDim.new(0, 8),
-				Parent = cb,
-			}
-		)
-		b3.Size = UDim2.fromOffset(b0, b1 + 24 + ca + 12 + 34 + b1)
-		local cc = {}
-		local cd = false
-		function cc.Close()
-			if cd then
+		local row = create("Frame", {
+			Name = "ButtonRow",
+			Size = UDim2.new(1, -inset * 2, 0, buttonHeight),
+			BackgroundTransparency = 1,
+			ZIndex = 42,
+			Parent = card,
+		})
+		local layout = create("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			HorizontalAlignment = Enum.HorizontalAlignment.Right,
+			VerticalAlignment = Enum.VerticalAlignment.Top,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Wraps = true,
+			Parent = row,
+		})
+		ctx.Library._space(layout, Space.Base)
+		local dialog = {}
+		local buttons = {}
+		local closed = false
+		local viewportChanged
+		local function destroy()
+			backdrop:Destroy()
+			if self._popoutModal == backdrop then
+				self._popoutModal = nil
+			end
+		end
+		local function finish(callback)
+			if closed then
 				return
 			end
-			cd = true
-			if self._dialog == cc then
+			closed = true
+			viewportChanged:Disconnect()
+			backdrop.Interactable = false
+			for _, entry in ipairs(buttons) do
+				entry.button.Interactable = false
+			end
+			if self._dialog == dialog then
 				self._dialog = nil
 			end
-			tween(b2, { BackgroundTransparency = 1 }, Motion.Quick)
-			tween(b3, { BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, 8) }, Motion.Quick, Enum.EasingStyle.Quint)
-			tween(b6, { Scale = 0.96 }, Motion.Quick, Enum.EasingStyle.Quint)
-			tween(b4, { Transparency = 1 }, Motion.Fast)
-			for _, cf in ipairs(b7) do
-				tween(cf[1], { [cf[2]] = 1 }, Motion.Fast)
-			end
-			-- The detached Dropdown's close animation can keep its popup visible for 0.21s.
-			task.delay(0.22, function()
-				b2:Destroy()
-				if self._popoutModal == b2 then
-					self._popoutModal = nil
+			if ctx.UI.reducedMotion() then
+				destroy()
+			else
+				tween(backdrop, { BackgroundTransparency = 1 }, Motion.Quick)
+				tween(card, { BackgroundTransparency = 1, Position = UDim2.new(0.5, 0, 0.5, 8) }, Motion.Quick, Enum.EasingStyle.Quint)
+				tween(scale, { Scale = 0.96 }, Motion.Quick, Enum.EasingStyle.Quint)
+				tween(stroke, { Transparency = 1 }, Motion.Fast)
+				for _, fade in ipairs(fades) do
+					tween(fade[1], { [fade[2]] = 1 }, Motion.Fast)
 				end
-			end)
+				-- Detached dropdowns can remain visible for 0.21s during their exit.
+				task.delay(0.22, destroy)
+			end
+			safeCall(callback)
 		end
-		for ce, cf in ipairs(options.Buttons or {}) do
-			local cg = cf.Variant == "Primary"
-			local ch = create(
-				"TextButton",
-				{
-					Size = UDim2.fromOffset(0, 34),
-					AutomaticSize = Enum.AutomaticSize.X,
-					BackgroundColor3 = cg and Theme.Accent or Theme.Surface2,
-					BackgroundTransparency = 1,
-					BorderSizePixel = 0,
-					Text = "",
-					AutoButtonColor = false,
-					ClipsDescendants = true,
-					LayoutOrder = ce,
-					ZIndex = 43,
-					Parent = cb,
-				}
-			)
-			addCorner(ch, UDim.new(0, Radius.Medium))
-			local ci = addStroke(ch, cg and Theme.Accent or Theme.Stroke, 1)
-			addPadding(ch, Space.Loose, Space.Loose)
-			local cj = createLabel({
-				Size = UDim2.new(0, 0, 1, 0),
-				AutomaticSize = Enum.AutomaticSize.X,
-				Text = cf.Title or cf.Name or "OK",
+		function dialog.Close()
+			finish(nil)
+		end
+		for index, action in ipairs(options.Buttons or {}) do
+			local primary = action.Variant == "Primary"
+			local button = create("TextButton", {
+				Size = UDim2.fromOffset(buttonHeight, buttonHeight),
+				BackgroundColor3 = primary and Theme.Accent or Theme.Surface2,
+				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
+				Text = "",
+				AutoButtonColor = false,
+				ClipsDescendants = true,
+				LayoutOrder = index,
+				ZIndex = 43,
+				Parent = row,
+			})
+			addCorner(button, UDim.new(0, Radius.Medium))
+			local border = addStroke(button, primary and Theme.Accent or Theme.Stroke, 1)
+			local padding = addPadding(button, Space.Loose, Space.Loose)
+			local caption = createLabel({
+				Size = UDim2.fromScale(1, 1),
+				Text = action.Title or action.Name or "OK",
 				TextSize = Type.Body,
-				TextColor3 = cg and Theme.AccentDark or Theme.Text,
+				TextColor3 = primary and Theme.AccentDark or Theme.Text,
 				TextXAlignment = Enum.TextXAlignment.Center,
 				TextTransparency = 1,
 				ZIndex = 44,
-				Parent = ch,
+				Parent = button,
 			})
-			local ck = cg and 0.12 or 0
-			local cl = cg and Motion.Enter or Motion.Instant
-			table.insert(b7, { ch, "BackgroundTransparency", ck })
-			table.insert(b7, { ci, "Transparency", cl })
-			table.insert(b7, { cj, "TextTransparency", 0 })
-			ch.MouseEnter:Connect(function()
-				if cd then
+			table.insert(buttons, { button = button, caption = caption, padding = padding, textWidth = caption.TextBounds.X })
+			local backgroundAlpha = primary and 0.12 or 0
+			local borderAlpha = primary and 0.45 or 0
+			table.insert(fades, { button, "BackgroundTransparency", backgroundAlpha })
+			table.insert(fades, { border, "Transparency", borderAlpha })
+			table.insert(fades, { caption, "TextTransparency", 0 })
+			button.MouseEnter:Connect(function()
+				if closed then
 					return
 				end
-				if cg then
-					tween(ch, { BackgroundTransparency = 0 }, Motion.Fast)
-					tween(ci, { Transparency = 0 }, Motion.Fast)
+				if primary then
+					tween(button, { BackgroundTransparency = 0 }, Motion.Fast)
+					tween(border, { Transparency = 0 }, Motion.Fast)
 				else
-					tween(ci, { Color = Theme.StrokeHover }, Motion.Fast)
+					tween(border, { Color = Theme.StrokeHover }, Motion.Fast)
 				end
 			end)
-			ch.MouseLeave:Connect(function()
-				if cd then
+			button.MouseLeave:Connect(function()
+				if closed then
 					return
 				end
-				if cg then
-					tween(ch, { BackgroundTransparency = ck }, Motion.Base)
-					tween(ci, { Transparency = cl }, Motion.Base)
+				if primary then
+					tween(button, { BackgroundTransparency = backgroundAlpha }, Motion.Base)
+					tween(border, { Transparency = borderAlpha }, Motion.Base)
 				else
-					tween(ci, { Color = Theme.Stroke }, Motion.Base)
+					tween(border, { Color = Theme.Stroke }, Motion.Base)
 				end
 			end)
-			ch.MouseButton1Click:Connect(function()
-				cc.Close()
-				safeCall(cf.Callback)
+			button.MouseButton1Click:Connect(function()
+				finish(action.Callback)
 			end)
 		end
 		if options.CloseOnBackdrop ~= false then
-			b2.MouseButton1Click:Connect(function()
-				cc.Close()
-				safeCall(options.OnCancel)
+			backdrop.MouseButton1Click:Connect(function()
+				finish(options.OnCancel)
 			end)
 		end
-		self._dialog = cc
+		self._dialog = dialog
 		-- A detached control's popup can be a sibling of its card in this layer.
-		self._popoutModal = b2
+		self._popoutModal = backdrop
 		if self._popLayer then
 			self._popLayer.Visible = false
 		end
-		tween(b2, { BackgroundTransparency = 0.45 }, Motion.Calm)
-		tween(b3, { BackgroundTransparency = 0, Position = UDim2.fromScale(0.5, 0.5) }, Motion.Slow, Enum.EasingStyle.Quint)
-		tween(b4, { Transparency = 0 }, Motion.Calm)
-		tween(b6, { Scale = 1 }, Motion.Enter, Enum.EasingStyle.Back)
-		for _, cf in ipairs(b7) do
-			tween(cf[1], { [cf[2]] = cf[3] }, Motion.Calm)
+
+		local titleWidth = title.TextBounds.X
+		local measuredWidth, measuredHeight = nil, 16
+		local function fit()
+			if closed or not backdrop.Parent then
+				return
+			end
+			-- Host sizes include the window scale. Descendants also include the card's entrance scale.
+			local rootScale = math.max(self.Scale.Scale, 0.05)
+			local host, screen = backdrop.AbsoluteSize, self.Gui.AbsoluteSize
+			if math.min(host.X, host.Y, screen.X, screen.Y) <= 0 then
+				return
+			end
+			local maxWidth = math.max(1, math.floor(math.min(host.X, screen.X) / rootScale) - Space.Wide)
+			local maxHeight = math.max(1, math.floor(math.min(host.Y, screen.Y) / rootScale) - Space.Wide)
+			local gap = layout.Padding.Offset
+			local totalWidth = math.max(#buttons - 1, 0) * gap
+			for _, entry in ipairs(buttons) do
+				local padding = entry.padding
+				entry.width = math.max(buttonHeight, entry.textWidth + padding.PaddingLeft.Offset + padding.PaddingRight.Offset)
+				totalWidth += entry.width
+			end
+			local preferred = math.max(content and 360 or 300, 2 * inset + math.max(titleWidth + iconWidth, totalWidth + 2))
+			local width = math.min(maxWidth, preferred, 480)
+			local inner = math.max(1, width - 2 * inset)
+			local titleHeight = (titleWidth + iconWidth > inner or title.Text:find("\n")) and 44 or 22
+			title.Size = UDim2.new(1, -(inset * 2 + iconWidth), 0, titleHeight)
+
+			-- Reserve at least one line of body text. If rows would run out of space,
+			-- cap each button's width so enough actions fit side by side.
+			local bodyTop = inset + titleHeight + (content and Space.Snug or 0)
+			local footerGap = #buttons > 0 and Space.Roomy or 0
+			local room = maxHeight - bodyTop - inset - footerGap - (content and 20 or 0)
+			local maxRows = math.max(1, math.floor((room + gap) / (buttonHeight + gap)))
+			local columns = math.max(1, math.ceil(#buttons / maxRows))
+			local limit = math.max(1, math.floor((inner - 2 + gap) / columns) - gap)
+			for _, entry in ipairs(buttons) do
+				entry.button.Size = UDim2.fromOffset(math.min(limit, entry.width), buttonHeight)
+			end
+			local effectiveScale = math.max(rootScale * scale.Scale, 0.05)
+			local rowHeight = #buttons > 0 and math.max(buttonHeight, math.ceil(layout.AbsoluteContentSize.Y / effectiveScale)) or 0
+			local bodyHeight = 0
+			if content then
+				local wrapWidth = math.max(1, inner - Space.Base)
+				if measuredWidth ~= wrapWidth then
+					measuredWidth = wrapWidth
+					-- Measuring a label constrained by its own viewport would cap the canvas.
+					task.defer(function()
+						if closed or measuredWidth ~= wrapWidth then return end
+						local bounds = textBounds(content, wrapWidth)
+						if closed or measuredWidth ~= wrapWidth then return end
+						measuredHeight = math.max(16, math.ceil(bounds.Y))
+						fit()
+					end)
+				end
+				local fullHeight = measuredHeight + Space.Tight
+				content.Size = UDim2.new(1, -Space.Base, 0, fullHeight)
+				bodyHeight = math.min(fullHeight, math.max(0, maxHeight - bodyTop - footerGap - rowHeight - inset))
+				scroll.Position = UDim2.fromOffset(inset, bodyTop)
+				scroll.Size = UDim2.new(1, -inset * 2, 0, bodyHeight)
+				scroll.CanvasSize = UDim2.fromOffset(0, fullHeight)
+				scroll.ScrollingEnabled = fullHeight > bodyHeight
+			end
+			local rowTop = bodyTop + bodyHeight + footerGap
+			row.Position = UDim2.fromOffset(inset, rowTop)
+			row.Size = UDim2.new(1, -inset * 2, 0, rowHeight)
+			card.Size = UDim2.fromOffset(width, rowTop + rowHeight + inset)
 		end
-		return cc
+		-- SetDensity changes the layout gap and button paddings in the same pass.
+		layout:GetPropertyChangedSignal("Padding"):Connect(function()
+			task.defer(fit)
+		end)
+		backdrop:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+		layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fit)
+		viewportChanged = self.Gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+		fit()
+		-- Font loading can yield. Keep Close and replacement available throughout.
+		task.spawn(function()
+			titleWidth = textWidth(title)
+			for _, entry in ipairs(buttons) do
+				if closed then
+					return
+				end
+				entry.textWidth = textWidth(entry.caption)
+			end
+			fit()
+		end)
+		tween(backdrop, { BackgroundTransparency = 0.45 }, Motion.Calm)
+		tween(card, { BackgroundTransparency = 0, Position = UDim2.fromScale(0.5, 0.5) }, Motion.Slow, Enum.EasingStyle.Quint)
+		tween(stroke, { Transparency = 0 }, Motion.Calm)
+		tween(scale, { Scale = 1 }, Motion.Enter, Enum.EasingStyle.Back)
+		for _, fade in ipairs(fades) do
+			tween(fade[1], { [fade[2]] = fade[3] }, Motion.Calm)
+		end
+		return dialog
 	end
 	function Window:Confirm(options)
 		options = normalizeOptions(options, { Text = "Content", Message = "Content" })
@@ -21183,6 +21513,7 @@ return function(ctx)
 			Content = options.Content,
 			Icon = options.Icon,
 			OnCancel = options.OnCancel,
+			CloseOnBackdrop = options.CloseOnBackdrop,
 			Buttons = {
 				{ Title = options.CancelText or "Cancel", Callback = options.OnCancel },
 				{ Title = options.ConfirmText or "Confirm", Variant = "Primary", Callback = options.Callback },
@@ -21318,7 +21649,11 @@ return function(ctx)
 		tween(cg, { Position = UDim2.fromOffset(0, 0) }, Motion.Enter, Enum.EasingStyle.Back)
 		tween(ci, { GroupTransparency = 0 }, Motion.Slow)
 		tween(ch, { ImageTransparency = 0.6 }, Motion.Enter)
-		tween(co, { Size = UDim2.fromScale(0, 1) }, cd, Enum.EasingStyle.Linear)
+		if ctx.UI.reducedMotion() then
+			cn.Visible = false
+		else
+			tween(co, { Size = UDim2.fromScale(0, 1) }, cd, Enum.EasingStyle.Linear)
+		end
 		local cp = false
 		local function cq()
 			if cp then
@@ -21330,6 +21665,10 @@ return function(ctx)
 					table.remove(self._toasts, cr)
 					break
 				end
+			end
+			if ctx.UI.reducedMotion() then
+				cf:Destroy()
+				return
 			end
 			tween(cg, { Position = UDim2.fromOffset(320, 0) }, Motion.Slow, Enum.EasingStyle.Quint)
 			tween(ci, { GroupTransparency = 1 }, Motion.Base)
@@ -22644,7 +22983,7 @@ return function(ctx)
 					duration,
 					Enum.EasingStyle.Back
 				)
-				if animate then
+				if animate and not ctx.UI.reducedMotion() then
 					tween(knob, { Size = UDim2.fromOffset(KNOB_SIZE + 4, KNOB_SIZE - 2) }, Motion.Fast)
 					task.delay(0.08, function()
 						if self._destroyed then
@@ -22693,7 +23032,7 @@ return function(ctx)
 					input:ReleaseFocus()
 				end)
 			end
-			if not animate or not from then
+			if not animate or not from or ctx.UI.reducedMotion() then
 				pageHost.AutomaticSize = Enum.AutomaticSize.Y
 				pageHost.Size = UDim2.new(1, 0, 0, 0)
 				if from then
@@ -22862,7 +23201,7 @@ return function(ctx)
 			if self._backdrop then
 				tween(self._backdrop, { BackgroundTransparency = 1 }, Motion.Quick)
 			end
-			task.delay(0.2, function()
+			ctx.UI.afterMotion(0.2, function()
 				gui:Destroy()
 			end)
 		end
@@ -23278,7 +23617,10 @@ return function(ctx)
 		if ca == b9 and b9 == 0 then
 			return
 		end
-		if ca < b9 then
+		local reduced = ctx.UI.reducedMotion()
+		if reduced then
+			ca = b9
+		elseif ca < b9 then
 			ca = math.min(ca + b8 / 0.45, b9)
 		elseif ca > b9 then
 			ca = math.max(ca - b8 / 0.25, b9)
@@ -23292,13 +23634,20 @@ return function(ctx)
 		local cb = 1 - (1 - ca) ^ 3
 		local cc = self.Weather
 		local cd = self._dimLevel
-		if self._backdropDim then
+		if reduced then
+			cd = self._backdropDim and 1 or 0
+		elseif self._backdropDim then
 			cd = math.min(cd + b8 / 0.3, 1)
 		else
 			cd = math.max(cd - b8 / 0.3, 0)
 		end
 		self._dimLevel = cd
 		self._backdropTintFrame.BackgroundTransparency = 1 - self._backdropTint * cb * cd
+		self._weatherField.Visible = not reduced
+		if reduced then
+			self._backdropHeat.BackgroundTransparency = 1
+			return
+		end
 		local ce = weatherPresets[cc]
 		self._backdropHeat.BackgroundTransparency = cc == "Ember" and 1 - (0.22 + math.sin(os.clock() * 2.1) * 0.05) * cb
 			or ce and ce.GlowAmount and 1 - (ce.GlowAmount + math.sin(os.clock() * 0.8) * ce.GlowAmount * 0.25) * cb
@@ -23498,10 +23847,14 @@ return function(ctx)
 	local tween = ctx.UI.tween
 	local Window = ctx.Window
 
-	local function createMorphGhost(ca, cb, cc, cd)
-		if ca._ghost then
-			ca._ghost:Destroy()
+	local function clearGhost(window)
+		if window._ghost then
+			window._ghost:Destroy()
+			window._ghost = nil
 		end
+	end
+	local function createMorphGhost(ca, cb, cc, cd)
+		clearGhost(ca)
 		local ce = create(
 			"Frame",
 			{
@@ -23531,7 +23884,7 @@ return function(ctx)
 	local function fadeGhost(cc, cd, ce, cf)
 		tween(cd, { BackgroundTransparency = 1 }, cf, Enum.EasingStyle.Quad)
 		tween(ce, { Transparency = 1 }, cf, Enum.EasingStyle.Quad)
-		task.delay(cf + 0.02, function()
+		ctx.UI.afterMotion(cf + 0.02, function()
 			if cc._ghost == cd then
 				cc._ghost = nil
 			end
@@ -24088,6 +24441,7 @@ return function(ctx)
 			local ds = c3
 			local dt = Vector2.new(cd.Size.X.Offset, cd.Size.Y.Offset)
 			local du = dp.X > dt.X + 1 or dp.Y > dt.Y + 1
+			dn = dn or ctx.UI.reducedMotion()
 			local dv = dn and Motion.Instant or (du and Motion.Enter or Motion.Slow)
 			if c4 then
 				c4:Cancel()
@@ -24601,7 +24955,7 @@ return function(ctx)
 		tween(self.Shadow, { ImageTransparency = 1 }, Motion.Base)
 		cd.Visible = true
 		cd.GroupTransparency = 1
-		task.delay(0.11, function()
+		ctx.UI.afterMotion(0.11, function()
 			if self._minimizeGeneration ~= cc or self._destroyed then
 				return
 			end
@@ -24609,7 +24963,7 @@ return function(ctx)
 			self.Scale.Scale = self._fitScale or 1
 			local cl, cm = self:_miniLand(cf + cg / 2)
 			morphGhost(ci, ck, cl, cm, math.floor(cm.Y / 2), Motion.Slow)
-			task.delay(0.3, function()
+			ctx.UI.afterMotion(0.3, function()
 				if self._minimizeGeneration ~= cc or self._destroyed then
 					return
 				end
@@ -24618,7 +24972,7 @@ return function(ctx)
 				tween(cd, { GroupTransparency = 0 }, Motion.Quick, Enum.EasingStyle.Quad)
 				fadeGhost(self, ci, cj, Motion.Base)
 				if self.IslandStyle == "Always Show" then
-					task.delay(0.22, function()
+					ctx.UI.afterMotion(0.22, function()
 						if self._minimizeGeneration == cc and self._islandSettle then
 							self._islandSettle()
 						end
@@ -24663,7 +25017,7 @@ return function(ctx)
 				self._miniUnhover()
 			end
 			tween(ce, { GroupTransparency = 1 }, Motion.Fast, Enum.EasingStyle.Quad)
-			task.delay(0.12, function()
+			ctx.UI.afterMotion(0.12, function()
 				if self._minimizeGeneration == cc then
 					ce.Visible = false
 				end
@@ -24676,7 +25030,7 @@ return function(ctx)
 		tween(cn, { Transparency = 0 }, Motion.Fast, Enum.EasingStyle.Quad)
 		morphGhost(cm, co, ci, cg, Library._radius(10), Motion.Enter)
 		tween(self.Shadow, { ImageTransparency = self._shadowRest }, Motion.Enter)
-		task.delay(0.3, function()
+		ctx.UI.afterMotion(0.3, function()
 			if self._minimizeGeneration ~= cc or self._destroyed then
 				return
 			end
@@ -24684,7 +25038,7 @@ return function(ctx)
 			self.BodyStroke.Transparency = 0
 			self.Root.Visible = true
 		end)
-		task.delay(0.4, function()
+		ctx.UI.afterMotion(0.4, function()
 			if self._ghost == cm and self._minimizeGeneration == cc then
 				fadeGhost(self, cm, cn, Motion.Base)
 			end
@@ -24727,58 +25081,14 @@ return function(ctx)
 		self:_refreshToggleButton()
 		self:_refreshBackdrop(cc)
 		self._minimizeGeneration = (self._minimizeGeneration or 0) + 1
-		local cd = self._minimizeGeneration
-		local ce = self.Gui
-		local cf = self._fitScale or 1
-		local cg = Vector2.new(self.Root.Size.X.Offset, self.Root.Size.Y.Offset) * cf
-		local ch = self.Root.AbsolutePosition + self.Root.AbsoluteSize / 2 - ce.AbsolutePosition
-		local ci = cg * 0.94
-		local cj, ck, cl
-		if self._ghost then
-			cj = self._ghost.AbsolutePosition - ce.AbsolutePosition
-			ck = self._ghost.AbsoluteSize
-			cl = self._ghost.BackgroundTransparency
-		end
-		if cc then
-			local cm, cn, co = createMorphGhost(self, cj or ch - ci / 2, ck or ci, Library._radius(10))
-			cm.BackgroundTransparency = cl or 1
-			cn.Transparency = cl or 1
-			tween(cm, { BackgroundTransparency = 0 }, Motion.Fast, Enum.EasingStyle.Quad)
-			tween(cn, { Transparency = 0 }, Motion.Fast, Enum.EasingStyle.Quad)
-			morphGhost(cm, co, ch - cg / 2, cg, Library._radius(10), Motion.Slow)
-			tween(self.Shadow, { ImageTransparency = self._shadowRest }, Motion.Slow)
-			task.delay(0.2, function()
-				if self._minimizeGeneration ~= cd or self._destroyed then
-					return
-				end
-				self.Scale.Scale = cf
-				self.BodyStroke.Transparency = 0
-				self.Root.Visible = true
-			end)
-			task.delay(0.3, function()
-				if self._ghost == cm and self._minimizeGeneration == cd then
-					fadeGhost(self, cm, cn, Motion.Quick)
-				end
-			end)
-		else
-			self:_closePopups()
-			local cm = cj or self.Root.AbsolutePosition - ce.AbsolutePosition
-			local cn = ck or self.Root.AbsoluteSize
-			local co, cp, cq = createMorphGhost(self, cm, cn, Library._radius(10))
-			co.BackgroundTransparency = cl or 1
-			cp.Transparency = cl or 1
-			tween(co, { BackgroundTransparency = 0 }, Motion.Fast, Enum.EasingStyle.Quad)
-			tween(cp, { Transparency = 0 }, Motion.Fast, Enum.EasingStyle.Quad)
-			tween(self.Shadow, { ImageTransparency = 1 }, Motion.Quick)
-			task.delay(0.08, function()
-				if self._minimizeGeneration ~= cd or self._destroyed then
-					return
-				end
-				self.Root.Visible = false
-				morphGhost(co, cq, ch - ci / 2, ci, Library._radius(10), Motion.Base)
-				fadeGhost(self, co, cp, Motion.Quick)
-			end)
-		end
+		-- The toggle key is a frequent action. Expose the real controls immediately.
+		clearGhost(self)
+		if self.MiniBar then self.MiniBar.Visible = false end
+		if not cc then self:_closePopups(true) end
+		self.Scale.Scale = self._fitScale or 1
+		self.BodyStroke.Transparency = 0
+		self.Root.Visible = cc
+		tween(self.Shadow, { ImageTransparency = cc and self._shadowRest or 1 }, Motion.Fast)
 	end
 	function Window:SetKeepOnScreen(cc)
 		self.KeepOnScreen = cc ~= false
