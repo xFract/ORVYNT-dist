@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.4.0"
+	Library.Version = "1.5.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -6927,7 +6927,11 @@ return function(ctx)
 			bS(bD.Open)
 			flashStroke(aY)
 			if not cb and not bD._premiumLocked then
-				safeCall(options.Callback, bP())
+				-- Keep unresolved values for _saveValue and a later Refresh. Only Set(nil) clears explicitly.
+				local selected = bP()
+				if ca == nil or selected ~= nil then
+					safeCall(options.Callback, selected)
+				end
 			end
 		end
 		function bD:Get()
@@ -16183,7 +16187,8 @@ return function(ctx)
 		end
 		return bj
 	end
-	Library.LoadingOrder = { "Dropdown", "Slider", "Stepper", "Input", "ColorPicker", "Keybind", "Toggle" }
+	local defaultTypes = { "Dropdown", "Slider", "Stepper", "Input", "ColorPicker", "Keybind", "Toggle" }
+	Library.LoadingOrder = table.clone(defaultTypes)
 	function Window:SetIgnoreFlags(bi)
 		self._ignoreFlags = self._ignoreFlags or {}
 		for _, bk in ipairs(bi or {}) do
@@ -16205,23 +16210,36 @@ return function(ctx)
 				local bp = own[bn]
 				if bp and type(bp.Set) == "function" then
 					if entryMatchesType(bp, bo) then
-						table.insert(bm, { Element = bp, Entry = bo, Rank = table.find(bl, bp._type) or 0 })
+						-- Default type names retain their meaning even for flags named e.g. "Toggle".
+						local namedRank = not table.find(defaultTypes, bn) and table.find(bl, bn)
+						table.insert(bm, {
+							Element = bp, Entry = bo, Name = bn,
+							Rank = namedRank or table.find(bl, bp._type) or 0,
+							Order = registrationOrder[bp] or math.huge,
+						})
 					end
 				elseif type(bo) == "table" then
 					self._pendingFlags[bn] = { Entry = bo, Silent = bj }
 				end
 			end
 		end
-		table.sort(bm, function(bn, bo)
-			return bn.Rank < bo.Rank
+		table.sort(bm, function(a, b)
+			if a.Rank ~= b.Rank then
+				return a.Rank < b.Rank
+			end
+			if a.Order ~= b.Order then
+				return a.Order < b.Order
+			end
+			return a.Name < b.Name
 		end)
-		for _, bo in ipairs(bm) do
-			task.defer(function()
-				if not bo.Element._destroyed and not self._destroyed then
-					pcall(applyFlag, bo.Element, bo.Entry, bj)
+		-- Keep yielding callbacks (including trusted GUI dispatch) in the same coroutine.
+		task.defer(function()
+			for _, item in ipairs(bm) do
+				if not self._destroyed and not item.Element._destroyed and ownedFlags(self)[item.Name] == item.Element then
+					pcall(applyFlag, item.Element, item.Entry, bj)
 				end
-			end)
-		end
+			end
+		end)
 	end
 	function Window:_flagCreated(bi, bj)
 		local own = windowFlags[self]
