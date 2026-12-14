@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.7.0"
+	Library.Version = "1.8.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -3210,10 +3210,11 @@ return function(ctx)
 	local function addPadding(am, an, ao, ap, aq)
 		return applySpace(create("UIPadding", { Parent = am }), an or 0, ao or 0, ap or 0, aq or 0)
 	end
-	local function textBounds(label, width)
+	local function textBounds(label, width, text, richText)
 		local ok, bounds = pcall(function()
 			local params = Instance.new("GetTextBoundsParams")
-			params.Text = label.Text
+			params.Text = text or label.Text
+			if richText or (richText == nil and label.RichText) then params.RichText = true end
 			params.Font = label.FontFace
 			params.Size = label.TextSize
 			params.Width = width or 10000
@@ -4012,6 +4013,7 @@ return function(ctx)
 		if not control then
 			return
 		end
+		if control._window then control._window:_hideTooltip(control, true) end
 		if type(control._onHide) == "function" then
 			control._onHide()
 		end
@@ -4165,29 +4167,15 @@ return function(ctx)
 		end
 		function p:SetLockReason(u)
 			p._lockReason = u ~= nil and tostring(u) or nil
+			if p._premiumLocked then p:RefreshTooltip() end
 		end
-		function p:SetTooltip(u)
-			p._tooltip = u
-			if q and s and not p._tooltipBound then
-				p._tooltipBound = true
-				s:_attachTooltip(p, q)
-			end
-		end
-		function p:GetTooltip()
-			return p._tooltip
-		end
-		if o.Tooltip ~= nil and o.Tooltip ~= false then
-			p:SetTooltip(o.Tooltip)
-		end
+		ctx.Tips.control(s, p, q, o)
 		function p:Destroy()
 			if p._destroyed then
 				return
 			end
 			p._destroyed = true
 			hideControl(p)
-			if s and s._tipOwner == p then
-				s:_hideTooltip()
-			end
 			for _, v in ipairs(p._listeners) do
 				v()
 			end
@@ -4345,6 +4333,7 @@ return function(ctx)
 			return
 		end
 		bx._covered = bA
+		if not bA and bx._window then bx._window:_hideTooltip(bx, true) end
 		if bA then
 			lockTextEditable(bx)
 			hideControl(bx)
@@ -4374,7 +4363,7 @@ return function(ctx)
 			bB:SetAttribute("NoDrag", true)
 			addCorner(bB)
 			bB.MouseButton1Click:Connect(function()
-				Library._lockedClick(bx)
+				if not ctx.Tips.consumed(bx) then Library._lockedClick(bx) end
 			end)
 			bx._cover = bB
 		end
@@ -4586,7 +4575,11 @@ return function(ctx)
 		if locked == (control._premiumLocked == true) then
 			return
 		end
+		if control._window then control._window:_hideTooltip(control, true) end
 		control._premiumLocked = locked or nil
+		if locked and control._window and control._frame then
+			control._window:_attachTooltip(control, control._frame)
+		end
 		Library._setDisabled(control, control._frame, control.Disabled)
 		if locked and not control._frame then
 			hideControl(control)
@@ -4688,6 +4681,7 @@ return function(ctx)
 			onHide(bC, bL)
 			local bM = bC._frame
 			bM.InputBegan:Connect(function(bN)
+				ctx.Tips.reserve(bN)
 				if
 					bN.UserInputType ~= Enum.UserInputType.MouseButton1
 					and bN.UserInputType ~= Enum.UserInputType.Touch
@@ -4795,6 +4789,7 @@ return function(ctx)
 		return self._order
 	end
 	function Container:Section(aT)
+		local tooltip = type(aT) == "table" and aT.Tooltip
 		local aU = not (type(aT) == "table" and aT.Visible == false)
 		if type(aT) == "table" then
 			aT = aT.Name or aT.Title or ""
@@ -4831,7 +4826,7 @@ return function(ctx)
 		end
 		aX:GetPropertyChangedSignal("AbsoluteSize"):Connect(a_)
 		task.defer(a_)
-		return registerControl(self, { Visible = aU }, {
+		return registerControl(self, { Visible = aU, Tooltip = tooltip }, {
 			Set = function(a0, a1)
 				aX.Text = string.upper(a1)
 			end,
@@ -4880,7 +4875,7 @@ return function(ctx)
 			end
 			aX:GetPropertyChangedSignal("AbsoluteSize"):Connect(aZ)
 			task.defer(aZ)
-			return registerControl(self, { Visible = not (type(aT) == "table" and aT.Visible == false) }, {
+			return registerControl(self, { Visible = not (type(aT) == "table" and aT.Visible == false), Tooltip = type(aT) == "table" and aT.Tooltip }, {
 				Set = function(a_, a0)
 					aX.Text = tostring(a0)
 				end,
@@ -4910,7 +4905,7 @@ return function(ctx)
 				}
 			)
 		end
-		return registerControl(self, { Visible = not (type(aT) == "table" and aT.Visible == false) }, {}, aV, "Divider")
+		return registerControl(self, { Visible = not (type(aT) == "table" and aT.Visible == false), Tooltip = type(aT) == "table" and aT.Tooltip }, {}, aV, "Divider")
 	end
 	function Container:Label(options)
 		options = normalizeOptions(options, { Name = "Text", Title = "Text" })
@@ -5098,7 +5093,7 @@ return function(ctx)
 		end)
 		local control
 		aZ.MouseButton1Click:Connect(function()
-			if control and (control._premiumLocked or control.Disabled or control._dependDisabled) then
+			if control and (ctx.Tips.consumed(control) or control._premiumLocked or control.Disabled or control._dependDisabled) then
 				return
 			end
 			playRipple(a_)
@@ -5166,7 +5161,7 @@ return function(ctx)
 		createIcon(aX, chevronIconName, aV and Theme.AccentDark or Theme.Muted, UDim2.new(1, -30, 0.5, 0))
 		local control
 		aX.MouseButton1Click:Connect(function()
-			if control and (control._premiumLocked or control.Disabled or control._dependDisabled) then
+			if control and (ctx.Tips.consumed(control) or control._premiumLocked or control.Disabled or control._dependDisabled) then
 				return
 			end
 			playRipple(aX)
@@ -5274,6 +5269,7 @@ return function(ctx)
 		end
 		a0(false)
 		aV.MouseButton1Click:Connect(function()
+			if ctx.Tips.consumed(a_) then return end
 			if a_._premiumLocked or a_.Disabled or a_._dependDisabled then
 				return
 			end
@@ -5397,7 +5393,7 @@ return function(ctx)
 		local control
 		local cancelEdit = false
 		a4.Focused:Connect(function()
-			if control and (control._premiumLocked or control.Disabled or control._dependDisabled or isDestroyed(control)) then
+			if control and (ctx.Tips.consumed(control) or control._premiumLocked or control.Disabled or control._dependDisabled or isDestroyed(control)) then
 				cancelEdit = true
 				pcall(function()
 					a4:ReleaseFocus()
@@ -5616,6 +5612,7 @@ return function(ctx)
 		end
 		local function bi(bj, bk)
 			bj.InputBegan:Connect(function(bn)
+				ctx.Tips.reserve(bn)
 				if not isPressInput(bn) then
 					return
 				end
@@ -6779,6 +6776,7 @@ return function(ctx)
 			if b7 == bD.Open or (b7 and blocked()) then
 				return
 			end
+			a2:_hideTooltip(nil, true)
 			bD.Open = b7
 			bd:Set(b7)
 			tween(bb, { Color = b7 and Theme.Accent or Theme.Stroke, Transparency = b7 and 0.35 or 0 }, Motion.Base)
@@ -6993,6 +6991,15 @@ return function(ctx)
 				On = nil,
 				Hover = false,
 			}
+			if options.OptionTooltips then
+				cg.Tip = ctx.Tips.bind(a2, bD, b9, function()
+					local tips = options.OptionTooltips
+					if type(tips) == "function" then return tips(cg.Option, bD) end
+					local value = tips[cg.Option]
+					if type(value) == "function" then return value(cg.Option, bD) end
+					return value
+				end, true)
+			end
 			local ch = makeTapGuard(b9, function()
 				return bB
 			end)
@@ -7018,6 +7025,7 @@ return function(ctx)
 				end
 			end)
 			b9.MouseButton1Click:Connect(function()
+				if ctx.Tips.consumed(bD) then return end
 				if cg.Option ~= nil and ch() and bD.Open and not blocked() then
 					cursor = cg.Index
 					bT()
@@ -7059,6 +7067,7 @@ return function(ctx)
 						ce.Label.Text = cf
 					end
 					if cg then
+						ctx.Tips.cancel(a2, ce.Tip, true)
 						ce.Option = cd
 						ce.On = nil
 						ce.Hover = false
@@ -7196,6 +7205,7 @@ return function(ctx)
 			return aX:FindFirstAncestorWhichIsA("ScrollingFrame")
 		end)
 		a7.MouseButton1Click:Connect(function()
+			if ctx.Tips.consumed(bD) then return end
 			if blocked() then
 				return
 			end
@@ -7298,6 +7308,14 @@ return function(ctx)
 				submit(cc, false)
 			else
 				moveCursor(cursor + (key == Enum.KeyCode.Up and -1 or 1))
+				if options.OptionTooltips then
+					for _, row in ipairs(bG) do
+						if row.Index == cursor and row.Option ~= nil then
+							ctx.Tips.focus(a2, row.Tip)
+							break
+						end
+					end
+				end
 			end
 			return true
 		end
@@ -7385,6 +7403,7 @@ return function(ctx)
 			end
 		end
 		a1.MouseButton1Click:Connect(function()
+			if ctx.Tips.consumed(a4) then return end
 			if a4._premiumLocked or a4.Disabled or a4._dependDisabled then
 				return
 			end
@@ -7688,6 +7707,7 @@ return function(ctx)
 			br(bs == true)
 		end
 		a0.MouseButton1Click:Connect(function()
+			if ctx.Tips.consumed(bj) then return end
 			if bj._premiumLocked or bj.Disabled or bj._dependDisabled then
 				return
 			end
@@ -7704,6 +7724,7 @@ return function(ctx)
 		end
 		a5.InputBegan:Connect(function(bu)
 			if isPressInput(bu) and not bj._premiumLocked and not bj.Disabled and not bj._dependDisabled then
+				ctx.Tips.reserve(bu)
 				bn = "sv"
 				tween(a9, { Size = UDim2.fromOffset(18, 18) }, Motion.Base, Enum.EasingStyle.Quint)
 				bs(getMousePosition())
@@ -7711,6 +7732,7 @@ return function(ctx)
 		end)
 		bb.InputBegan:Connect(function(bu)
 			if isPressInput(bu) and not bj._premiumLocked and not bj.Disabled and not bj._dependDisabled then
+				ctx.Tips.reserve(bu)
 				bn = "hue"
 				tween(bc, { Size = UDim2.fromOffset(20, 20) }, Motion.Base, Enum.EasingStyle.Quint)
 				bt(getMousePosition())
@@ -8001,7 +8023,7 @@ return function(ctx)
 						tween(bA.Object, { [bA.Color] = Theme.Muted }, Motion.Base)
 					end)
 					by.MouseButton1Click:Connect(function()
-						if bB() then
+						if not ctx.Tips.consumed(bc) and bB() then
 							bg(br, bz)
 						end
 					end)
@@ -8009,6 +8031,7 @@ return function(ctx)
 				end
 			end
 			bs.InputBegan:Connect(function(bw)
+				ctx.Tips.reserve(bw)
 				if isPressInput(bw) then
 					bh(br)
 				end
@@ -9289,7 +9312,9 @@ return function(ctx)
 				end
 			end)
 		end
+		ctx.Tips.bind(bM, b0, bQ, bK.Tooltip)
 		bQ.MouseButton1Click:Connect(function()
+			if ctx.Tips.consumed(b0) then return end
 			if cg then
 				cg = false
 				return
@@ -10374,7 +10399,7 @@ return function(ctx)
 			local button, label = createPillButton(host, name, {
 				Size = UDim2.new(1, 0, 0, minHeight),
 			}, function()
-				if row._premiumLocked or row.Disabled or row._dependDisabled then
+				if ctx.Tips.consumed(row) or row._premiumLocked or row.Disabled or row._dependDisabled then
 					return
 				end
 				safeCall(spec.Callback)
@@ -10403,6 +10428,7 @@ return function(ctx)
 			elseif spec.Style == "Danger" then
 				tween(label, { TextColor3 = Theme.Error }, Motion.Instant)
 			end
+			ctx.Tips.bind(self.Window, row, button, spec.Tooltip)
 			row.Buttons[index] = { Button = button, Label = label }
 		end
 		function row:SetText(index, text)
@@ -10421,6 +10447,8 @@ return function(ctx)
 			self,
 			{
 				Name = table.concat(names, " "),
+				Tooltip = type(options) == "table" and options.Tooltip,
+				DisabledTooltip = type(options) == "table" and options.DisabledTooltip,
 				Visible = not (type(options) == "table" and options.Visible == false),
 				Disabled = type(options) == "table" and options.Disabled == true,
 			},
@@ -11124,11 +11152,13 @@ return function(ctx)
 		end)
 		bQ:ButtonRow({ {
 			Name = "Save",
+			Tooltip = "Save current settings to the selected config.",
 			Callback = function()
 				bS:Save()
 			end,
 		}, {
 			Name = "Load",
+			Tooltip = "Apply the selected config.",
 			Callback = function()
 				bS:Load()
 			end,
@@ -11136,6 +11166,7 @@ return function(ctx)
 		bQ:ButtonRow({
 			{
 				Name = "Delete",
+				Tooltip = "Remove the selected config after confirmation.",
 				Style = "Danger",
 				Callback = function()
 					bS:Delete()
@@ -11143,6 +11174,7 @@ return function(ctx)
 			},
 			{
 				Name = "Refresh",
+				Tooltip = "Scan the config folder again.",
 				Callback = function()
 					bS:Refresh()
 				end,
@@ -11177,12 +11209,14 @@ return function(ctx)
 		ownMore(moreGroup:ButtonRow({
 			{
 				Name = "Rename",
+				Tooltip = "Change the name of the selected config.",
 				Callback = function()
 					bS:Rename(nil, b1:Get())
 				end,
 			},
 			{
 				Name = "Reset",
+				Tooltip = "Restore the default settings.",
 				Style = "Danger",
 				Callback = function()
 					bS:Reset()
@@ -11191,6 +11225,7 @@ return function(ctx)
 		}))
 		bV = ownMore(moreGroup:Dropdown({
 			Name = "Autoload mode",
+			Tooltip = "Choose whether automatic loading applies to one account or all accounts.",
 			Stacked = true,
 			Options = { "All accounts", "This account" },
 			Default = bR:GetAutoloadMode() == "Account" and "This account" or "All accounts",
@@ -11209,6 +11244,7 @@ return function(ctx)
 		end
 		ownShare(shareGroup:Button({
 			Name = "Copy code",
+			Tooltip = "Copy the current settings as a share code.",
 			Callback = function()
 				bS:Export()
 			end,
@@ -11218,6 +11254,7 @@ return function(ctx)
 		end))
 		ownShare(shareGroup:Button({
 			Name = "Import code",
+			Tooltip = "Apply settings from a share code.",
 			Callback = function()
 				bS:Import(b2:Get())
 			end,
@@ -13567,7 +13604,7 @@ return function(ctx)
 					tween(c8, { BackgroundTransparency = c7.Selected and 0.4 or 1 }, Motion.Base)
 				end)
 				c8.MouseButton1Click:Connect(function()
-					if cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
+					if ctx.Tips.consumed(cp) or cp._premiumLocked or cp.Disabled or cp._dependDisabled or isDestroyed(cp) then
 						cR()
 						return
 					end
@@ -13643,6 +13680,7 @@ return function(ctx)
 			cG.Parent = bW:_popupHost(ce)
 			cI = cU
 			cG.Visible = true
+			bW:_hideTooltip(nil, true)
 			bW._closePopup = cR
 			cS()
 			if c1 and not isTouch then
@@ -13703,7 +13741,7 @@ return function(ctx)
 				)
 				addCorner(c2, UDim.new(1, 0))
 				c1.MouseButton1Click:Connect(function()
-					if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+					if ctx.Tips.consumed(cp) or cp._premiumLocked or cp.Disabled or cp._dependDisabled then
 						return
 					end
 					local c3 = cW.Data
@@ -13740,7 +13778,7 @@ return function(ctx)
 				)
 				setIcon(c2, "chevron-down")
 				c0.MouseButton1Click:Connect(function()
-					if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+					if ctx.Tips.consumed(cp) or cp._premiumLocked or cp.Disabled or cp._dependDisabled then
 						return
 					end
 					if cW.Data then
@@ -13869,7 +13907,7 @@ return function(ctx)
 				tween(cZ, { ImageColor3 = Theme.Muted }, Motion.Base)
 			end)
 			cZ.MouseButton1Click:Connect(function()
-				if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+				if ctx.Tips.consumed(cp) or cp._premiumLocked or cp.Disabled or cp._dependDisabled then
 					return
 				end
 				local c_ = cX.Index
@@ -13985,6 +14023,15 @@ return function(ctx)
 					c7 = cV(c1, c3, c4)
 				end
 				c1.Cells[c2] = { Frame = c4, Label = c5, Badge = c6, Editor = c7 }
+				if c3.CellTooltip then
+					c1.Cells[c2].Tip = ctx.Tips.bind(bW, cp, c4, function()
+						if not c1.Data then return end
+						if type(c3.CellTooltip) == "function" then
+							return c3.CellTooltip(cA(c1.Data, c3), c1.Data, c1.Index)
+						end
+						return c3.CellTooltip
+					end)
+				end
 			end
 			local c2 = makeTapGuard(cZ, function()
 				return cm
@@ -14003,7 +14050,7 @@ return function(ctx)
 				)
 			end)
 			cZ.MouseButton1Click:Connect(function()
-				if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+				if ctx.Tips.consumed(cp) or cp._premiumLocked or cp.Disabled or cp._dependDisabled then
 					return
 				end
 				if c1.Data and c2() then
@@ -14054,6 +14101,7 @@ return function(ctx)
 				c3.Marker.BackgroundTransparency = c5 and 0 or 1
 				for c6, c7 in ipairs(cr) do
 					local c8 = c3.Cells[c6]
+					ctx.Tips.cancel(bW, c8.Tip, true)
 					if c7.Rank then
 						local c9 = cx[c2.Rank]
 						c8.Label.Text = tostring(c2.Rank)
@@ -14145,6 +14193,7 @@ return function(ctx)
 						Parent = c1,
 					}
 				)
+				ctx.Tips.bind(bW, cp, c4, c3.Tooltip)
 				local c5 = c3.Rank and Enum.TextXAlignment.Center or cy(c3)
 				local c6 = c5 == Enum.TextXAlignment.Right
 				local c7 = createLabel({
@@ -14198,6 +14247,7 @@ return function(ctx)
 						end
 					end)
 					c4.MouseButton1Click:Connect(function()
+						if ctx.Tips.consumed(cp) then return end
 						if cu ~= c3 then
 							local db = false
 							for _, dd in ipairs(cp.Rows) do
@@ -14239,6 +14289,8 @@ return function(ctx)
 						Key = c3.Key or c4,
 						Index = c2,
 						Width = c3.Width,
+						Tooltip = c3.Tooltip,
+						CellTooltip = c3.CellTooltip,
 						Align = c3.Align,
 						Format = c3.Format,
 						Color = c3.Color,
@@ -14407,7 +14459,7 @@ return function(ctx)
 		end
 		if co then
 			co.MouseButton1Click:Connect(function()
-				if cp._premiumLocked or cp.Disabled or cp._dependDisabled then
+				if ctx.Tips.consumed(cp) or cp._premiumLocked or cp.Disabled or cp._dependDisabled then
 					return
 				end
 				if ci then
@@ -14546,6 +14598,7 @@ return function(ctx)
 		})
 		local ce = { Entries = {}, _listeners = {} }
 		local labels, spare = {}, {}
+		local entryTips = options.EntryTooltip and {}
 		local sequence, pending, followBatch = 0, nil, nil
 		local function paint(entry)
 			local label = labels[entry]
@@ -14574,6 +14627,11 @@ return function(ctx)
 				local entry = entries[index]
 				local label = labels[entry]
 				if label then
+					if entryTips then
+						local slot = entryTips[label]
+						ctx.Tips.cancel(self.Window, slot.target, true)
+						slot.entry = nil
+					end
 					labels[entry] = nil
 					table.insert(spare, label)
 				end
@@ -14590,6 +14648,7 @@ return function(ctx)
 		end
 		local function releaseSpare()
 			for _, label in ipairs(spare) do
+				if entryTips then entryTips[label] = nil end
 				label:Destroy()
 			end
 			table.clear(spare)
@@ -14618,6 +14677,19 @@ return function(ctx)
 				})
 				sequence += 1
 				label.LayoutOrder = sequence
+				if entryTips then
+					local slot = entryTips[label]
+					if not slot then
+						slot = {}
+						entryTips[label] = slot
+						slot.target = ctx.Tips.bind(self.Window, ce, label, function()
+							if not slot.entry then return end
+							if type(options.EntryTooltip) == "function" then return options.EntryTooltip(slot.entry) end
+							return options.EntryTooltip
+						end)
+					end
+					slot.entry = entry
+				end
 				labels[entry] = label
 				paint(entry)
 			end
@@ -14776,6 +14848,7 @@ return function(ctx)
 		local a7 = setmetatable(
 			{
 				Tabs = {},
+				_tooltipDefaults = options.Tooltips,
 				CurrentTab = nil,
 				Open = true,
 				Keybind = a6,
@@ -14827,6 +14900,7 @@ return function(ctx)
 		local function bb(bc)
 			local bd = bc == "Began" or bc == "Changed"
 			return function(...)
+				if bc ~= "Render" and a7._tipRequest then ctx.Tips.input(a7, bc, ...) end
 				-- Navigation belongs to the active popup, even if a Keybind registered first.
 				if bc == "Began" and a7._popupKey and a7._popupKey(...) then return end
 				for _, be in ipairs(a7._inputListeners[bc]) do
@@ -14842,6 +14916,7 @@ return function(ctx)
 			a7._connections,
 			RunService.RenderStepped:Connect(function(bd)
 				bc(bd)
+				if a7._tipRequest then ctx.Tips.update(a7) end
 				for _, bf in ipairs(a7._frameSteps) do
 					bf(bd)
 				end
@@ -15946,12 +16021,14 @@ return function(ctx)
 			return self.TabList
 		end)
 		b2.MouseButton1Click:Connect(function()
+			if ctx.Tips.consumed(b1) then return end
 			ca()
 			if cb() then
 				self:SelectTab(b1)
 			end
 		end)
 		b1._stroke = b3
+		ctx.Tips.bind(self, b1, b2, options.Tooltip)
 		self:_fitTitle(b1)
 		if not self._introDone then
 			b2.Visible = false
@@ -16238,6 +16315,7 @@ return function(ctx)
 		tween(b0, { CanvasPosition = Vector2.new(0, math.max(0, b6)) }, Motion.Slow, Enum.EasingStyle.Quint)
 	end
 	function Window:_closePopups(immediate)
+		self:_hideTooltip(nil, true)
 		immediate = immediate or ctx.UI.reducedMotion()
 		if self._closePopup then
 			self._closePopup(immediate)
@@ -16380,6 +16458,7 @@ return function(ctx)
 		self:_settleIn()
 	end
 	function Window:Destroy()
+		self:_hideTooltip(nil, true)
 		if self._destroyed then
 			return
 		end
@@ -17590,7 +17669,7 @@ end
 	end)()
 	-- src/window/chrome.lua
 	modules["window/chrome"] = (function()
--- Window chrome: hover tests, tooltips, drag styles, sidebar resize, intro and loader.
+-- Window chrome: hover tests, drag styles, sidebar resize, intro and loader.
 -- Generated from work/library-minified.lua by work/refactor/split.mjs; see src/README.md.
 return function(ctx)
 	local Type = ctx.Type
@@ -17616,7 +17695,6 @@ return function(ctx)
 	local isMoveInput = ctx.UI.isMoveInput
 	local isPressInput = ctx.UI.isPressInput
 	local isTouch = ctx.UI.isTouch
-	local lastInputIsTouch = ctx.UI.lastInputIsTouch
 	local pointInFrame = ctx.UI.pointInFrame
 	local sidebarWidth = ctx.UI.sidebarWidth
 	local tween = ctx.UI.tween
@@ -17665,285 +17743,6 @@ return function(ctx)
 			end
 		end
 		return false
-	end
-	function Window:_tooltipCard()
-		if self._tip then
-			return self._tip
-		end
-		local a4 = create(
-			"CanvasGroup",
-			{
-				Name = "Tooltip",
-				Size = UDim2.fromOffset(0, 0),
-				BackgroundTransparency = 1,
-				GroupTransparency = 1,
-				Visible = false,
-				ZIndex = 60,
-				Parent = self.Gui,
-			}
-		)
-		local a5 = create("UIScale", { Parent = a4 })
-		local a6 = 4
-		local a7 = create(
-			"Frame",
-			{
-				Position = UDim2.fromOffset(a6, a6),
-				Size = UDim2.fromOffset(0, 0),
-				AutomaticSize = Enum.AutomaticSize.XY,
-				BackgroundTransparency = 1,
-				Parent = a4,
-			}
-		)
-		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2), Parent = a7 })
-		local function a8(a9)
-			create(
-				"UIStroke",
-				{
-					Color = Color3.new(0, 0, 0),
-					Transparency = 0.35,
-					Thickness = 1,
-					ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
-					Parent = a9,
-				}
-			)
-		end
-		local a9 = create(
-			"Frame",
-			{
-				Size = UDim2.fromOffset(0, 18),
-				AutomaticSize = Enum.AutomaticSize.X,
-				BackgroundTransparency = 1,
-				LayoutOrder = 1,
-				Parent = a7,
-			}
-		)
-		create(
-			"UIListLayout",
-			{
-				FillDirection = Enum.FillDirection.Horizontal,
-				VerticalAlignment = Enum.VerticalAlignment.Center,
-				SortOrder = Enum.SortOrder.LayoutOrder,
-				Padding = UDim.new(0, 6),
-				Parent = a9,
-			}
-		)
-		local ba = create(
-			"ImageLabel",
-			{
-				Size = UDim2.fromOffset(14, 14),
-				BackgroundTransparency = 1,
-				ImageColor3 = Theme.Accent,
-				ScaleType = Enum.ScaleType.Fit,
-				LayoutOrder = 1,
-				Parent = a9,
-			}
-		)
-		local bb = createLabel({
-			Size = UDim2.fromOffset(0, 18),
-			AutomaticSize = Enum.AutomaticSize.X,
-			TextSize = Type.Body,
-			FontFace = Fonts.Bold,
-			TextTruncate = Enum.TextTruncate.None,
-			LayoutOrder = 2,
-			Parent = a9,
-		})
-		a8(bb)
-		local bc = createLabel({
-			Size = UDim2.fromOffset(0, 0),
-			AutomaticSize = Enum.AutomaticSize.XY,
-			TextSize = Type.Caption,
-			FontFace = Fonts.Medium,
-			TextWrapped = true,
-			TextTruncate = Enum.TextTruncate.None,
-			TextYAlignment = Enum.TextYAlignment.Top,
-			LineHeight = 1.1,
-			LayoutOrder = 2,
-			Parent = a7,
-		})
-		a8(bc)
-		create("UISizeConstraint", { MaxSize = Vector2.new(240, math.huge), Parent = bc })
-		local function bd()
-			local be = math.max(a5.Scale, 0.01)
-			local bf = a7.AbsoluteSize / be
-			a4.Size = UDim2.fromOffset(bf.X + a6 * 2, bf.Y + a6 * 2)
-		end
-		a7:GetPropertyChangedSignal("AbsoluteSize"):Connect(bd)
-		local be =
-			{ Holder = a4, Scale = a5, Pad = a6, Head = a9, Icon = ba, Title = bb, Body = bc, Shown = false, Fit = bd }
-		self._tip = be
-		self:_listen("Render", function(bf)
-			local bg = self._tipOwner
-			if not bg then
-				return
-			end
-			local bh = bg._frame
-			if
-				bg._destroyed
-				or not self.Open
-				or self.Minimized
-				or not bh
-				or not bh.Parent
-				or (bg._isShown and not bg:_isShown())
-				or not isOnScreen(bh, self.Body, bh.AbsolutePosition + bh.AbsoluteSize / 2)
-			then
-				self:_hideTooltip()
-				return
-			end
-			local bi = getMousePosition() - self.Gui.AbsolutePosition
-			local bj = be.Pad * a5.Scale
-			local bk = a4.AbsoluteSize - Vector2.one * bj * 2
-			local bl = self.Gui.AbsoluteSize
-			local bm, bn
-			if be.Touch then
-				bm, bn = bi.X - bk.X / 2, bi.Y - bk.Y - 30
-			else
-				bm, bn = bi.X + 14, bi.Y + 20
-				if bm + bk.X > bl.X - 8 then
-					bm = bi.X - bk.X - 10
-				end
-				if bn + bk.Y > bl.Y - 8 then
-					bn = bi.Y - bk.Y - 12
-				end
-			end
-			local bo = Vector2.new(
-				math.clamp(bm, 8, math.max(8, bl.X - bk.X - 8)),
-				math.clamp(bn, 8, math.max(8, bl.Y - bk.Y - 8))
-			)
-			local bp = be.Position
-			if not bp or be.Snap then
-				bp = bo + Vector2.new(0, 6)
-				be.Snap = false
-			else
-				bp = bp:Lerp(bo, math.min(bf * 22, 1))
-			end
-			be.Position = bp
-			a4.Position = UDim2.fromOffset(math.floor(bp.X - bj + 0.5), math.floor(bp.Y - bj + 0.5))
-		end)
-		self:_listen("Began", function(bf)
-			if
-				self._tipOwner
-				and not be.Touch
-				and (
-					bf.UserInputType == Enum.UserInputType.MouseButton1
-					or bf.UserInputType == Enum.UserInputType.MouseButton2
-					or bf.UserInputType == Enum.UserInputType.Keyboard
-				)
-			then
-				self:_hideTooltip()
-			end
-		end)
-		return be
-	end
-	function Window:_showTooltip(a4, a5)
-		local a6 = a4._tooltip
-		local a7, a8, a9
-		if type(a6) == "table" then
-			a7, a8, a9 = a6.Text or a6.Content or a6.Desc, a6.Title or a6.Name, a6.Icon
-		elseif a6 ~= nil and a6 ~= false then
-			a7 = tostring(a6)
-		end
-		if (a7 == nil or a7 == "") and (a8 == nil or a8 == "") then
-			return
-		end
-		local ba = self:_tooltipCard()
-		ba.Title.Text = a8 or ""
-		ba.Title.Visible = a8 ~= nil and a8 ~= ""
-		ba.Icon.Visible = a9 ~= nil
-		if a9 ~= nil then
-			setIcon(ba.Icon, a9)
-		end
-		ba.Head.Visible = ba.Title.Visible or a9 ~= nil
-		ba.Body.Text = a7 or ""
-		ba.Body.Visible = a7 ~= nil and a7 ~= ""
-		ba.Fit()
-		ba.Body.TextColor3 = Theme.Text
-		ba.Scale.Scale = math.max(self.Scale.Scale, 0.75)
-		ba.Touch = a5 == true
-		local bb = ba.Shown
-		self._tipOwner = a4
-		ba.Shown = true
-		ba.Generation = (ba.Generation or 0) + 1
-		local bc = ba.Holder
-		if not bb then
-			ba.Snap = true
-			bc.Visible = true
-			bc.GroupTransparency = 1
-			ba.Scale.Scale = ba.Scale.Scale * 0.96
-		end
-		tween(bc, { GroupTransparency = 0 }, Motion.Fast, Enum.EasingStyle.Quad)
-		tween(ba.Scale, { Scale = math.max(self.Scale.Scale, 0.75) }, Motion.Quick, Enum.EasingStyle.Back)
-	end
-	function Window:_hideTooltip(a4)
-		local a5 = self._tip
-		if not a5 or not a5.Shown or (a4 and self._tipOwner ~= a4) then
-			return
-		end
-		self._tipOwner = nil
-		self._tipHiddenAt = os.clock()
-		a5.Shown = false
-		a5.Generation = (a5.Generation or 0) + 1
-		local a6 = a5.Generation
-		tween(a5.Holder, { GroupTransparency = 1 }, Motion.Fast, Enum.EasingStyle.Quad)
-		task.delay(0.1, function()
-			if a5.Generation == a6 then
-				a5.Holder.Visible = false
-			end
-		end)
-	end
-	function Window:_attachTooltip(a4, a5)
-		local a6, a7, a8 = false, 0, nil
-		local function a9(ba, bb)
-			a7 += 1
-			local bc = a7
-			task.delay(ba, function()
-				if a7 ~= bc or not a6 or a4._destroyed or self._destroyed then
-					return
-				end
-				if bb and a8 and (getMousePosition() - a8).Magnitude > 10 then
-					return
-				end
-				self:_showTooltip(a4, bb)
-			end)
-		end
-		table.insert(
-			a4._listeners,
-			(function()
-				local ba = {
-					a5.MouseEnter:Connect(function()
-						if lastInputIsTouch() then
-							return
-						end
-						a6 = true
-						local ba = os.clock() - (self._tipHiddenAt or 0) < 0.35 or self._tipOwner ~= nil
-						a9(ba and 0 or 0.45, false)
-					end),
-					a5.MouseLeave:Connect(function()
-						a6 = false
-						a7 += 1
-						self:_hideTooltip(a4)
-					end),
-					a5.InputBegan:Connect(function(ba)
-						if ba.UserInputType == Enum.UserInputType.Touch then
-							a6 = true
-							a8 = getMousePosition()
-							a9(0.5, true)
-						end
-					end),
-					a5.InputEnded:Connect(function(ba)
-						if ba.UserInputType == Enum.UserInputType.Touch then
-							a6 = false
-							a7 += 1
-							self:_hideTooltip(a4)
-						end
-					end),
-				}
-				return function()
-					for _, bc in ipairs(ba) do
-						bc:Disconnect()
-					end
-				end
-			end)()
-		)
 	end
 	Library.DragStyles = { "Outline", "Brackets", "Ghost", "Frame", "Off" }
 	local function createDragPreview(a5)
@@ -18936,6 +18735,530 @@ return function(ctx)
 		isOnScreen = isOnScreen,
 		createDragPreview = createDragPreview,
 	}
+end
+	end)()
+	-- src/window/tooltip.lua
+	modules["window/tooltip"] = (function()
+-- One lazy card per window. A request owns both the delay and any yielding
+-- measurements, so stale work cannot repaint the next target.
+return function(ctx)
+	local Window, UI, Theme = ctx.Window, ctx.UI, ctx.Theme
+	local create, label, tween = UI.create, UI.createLabel, UI.tween
+	local Tips = {}
+	local reserved = setmetatable({}, { __mode = "k" })
+	-- A drag, repeat button or hold-to-confirm owns its touch until release.
+	function Tips.reserve(input)
+		if input.UserInputType == Enum.UserInputType.Touch then reserved[input] = true end
+	end
+	ctx.Tips = Tips
+	local icons = { Info = "info", Success = "circle-check", Warning = "triangle-alert",
+		Error = "circle-alert", Premium = "crown" }
+	local colors = { Info = Color3.fromRGB(104, 177, 255), Premium = Color3.fromRGB(245, 193, 81) }
+	local function option(window, spec, key, fallback)
+		if type(spec) == "table" and spec[key] ~= nil then return spec[key] end
+		local defaults = window._tooltipDefaults
+		if type(defaults) == "table" and defaults[key] ~= nil then return defaults[key] end
+		return fallback
+	end
+
+	local function visible(window, target)
+		if window._destroyed or not window.Open or window.Minimized or window._dialog
+			or target.owner._destroyed or target.owner.Dragging or (window._closePopup and not target.popup) then return false end
+		local frame = target.frame
+		local top, size = frame.AbsolutePosition, frame.AbsoluteSize
+		local parent = frame
+		while parent and parent ~= window.Gui do
+			if parent:IsA("GuiObject") then
+				if not parent.Visible then return false end
+				if parent.ClipsDescendants or parent:IsA("ScrollingFrame") then
+					local p, s = parent.AbsolutePosition, parent.AbsoluteSize
+					if top.X + size.X < p.X or top.X > p.X + s.X
+						or top.Y + size.Y < p.Y or top.Y > p.Y + s.Y then return false end
+				end
+			end
+			parent = parent.Parent
+		end
+		return parent == window.Gui
+	end
+
+	function Window:_tooltipCard()
+		if self._tip then return self._tip end
+		local holder = create("CanvasGroup", {
+			Name = "Tooltip", BackgroundTransparency = 1, GroupTransparency = 1,
+			Visible = false, ZIndex = 60, Parent = self.Gui,
+		})
+		local scale = create("UIScale", { Parent = holder })
+		local card = create("Frame", {
+			Name = "Card", Position = UDim2.fromOffset(12, 12), Size = UDim2.new(1, -24, 1, -24),
+			BackgroundColor3 = Theme.Surface2, BorderSizePixel = 0, Parent = holder,
+		})
+		UI.addCorner(card, UDim.new(0, 8))
+		UI.addStroke(card, Theme.Stroke)
+		create("ImageLabel", {
+			Image = ctx.Assets.Shadow, ImageColor3 = Color3.new(), ImageTransparency = 0.56,
+			ScaleType = Enum.ScaleType.Slice, SliceCenter = Rect.new(49, 49, 450, 450),
+			BackgroundTransparency = 1, ZIndex = 0, Size = UDim2.new(1, 24, 1, 24), Parent = holder,
+		}).Position = UDim2.fromOffset(-12, -12)
+		local icon = create("ImageLabel", {
+			Name = "Icon", BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 11),
+			Size = UDim2.fromOffset(16, 16), ScaleType = Enum.ScaleType.Fit, Parent = card,
+		})
+		local title = label({ Name = "Title", Text = "", TextWrapped = true, FontFace = ctx.Fonts.Bold,
+			TextSize = UI.Type.Body, TextTruncate = Enum.TextTruncate.None, Parent = card })
+		local body = label({ Name = "Body", Text = "", TextWrapped = true, FontFace = ctx.Fonts.Regular,
+			TextSize = UI.Type.Body, TextColor3 = Theme.Muted, TextYAlignment = Enum.TextYAlignment.Top,
+			LineHeight = 1.15, TextTruncate = Enum.TextTruncate.None, Parent = card })
+		local key = label({ Name = "Shortcut", Text = "", TextSize = UI.Type.Caption,
+			TextXAlignment = Enum.TextXAlignment.Center, BackgroundColor3 = Theme.Surface3,
+			BackgroundTransparency = 0, BorderSizePixel = 0, Parent = card })
+		UI.addCorner(key, UDim.new(0, 4))
+		self._tip = { Holder = holder, Scale = scale, Icon = icon, Title = title, Body = body,
+			Shortcut = key, Shown = false, cache = {}, count = 0 }
+		return self._tip
+	end
+
+	local function measure(tip, node, width, text, richText)
+		local key = node.Name .. "/" .. width .. "/" .. tostring(richText) .. "/" .. text
+		local bounds = tip.cache[key]
+		if not bounds then
+			bounds = UI.textBounds(node, width, text, richText)
+			if tip.count >= 128 then table.clear(tip.cache) tip.count = 0 end
+			tip.cache[key] = bounds
+			tip.count += 1
+		end
+		return math.ceil(bounds.X), math.ceil(bounds.Y)
+	end
+
+	local function fit(window, request)
+		local tip, data = window._tip, request.data
+		local scale = math.max(window.Scale.Scale, 0.75)
+		local screen = window.Gui.AbsoluteSize
+		local limit = math.max(1, math.floor(math.min(request.width, (screen.X - 16) / scale)) - 24)
+		local icon, title, body, key = tip.Icon, tip.Title, tip.Body, tip.Shortcut
+		local kind = data.Type
+		local image = data.Icon
+		if image == nil then image = icons[kind] end
+		local color = colors[kind] or ctx.Env.NotifyColors[kind]
+		-- Measure the next contents before changing the shared, potentially visible card.
+		local heading = tostring(data.Title or data.Name or "")
+		local content = tostring(data.Text or data.Content or data.Desc or "")
+		local shortcut = data.Shortcut
+		local caption = typeof(shortcut) == "EnumItem" and shortcut.Name or tostring(shortcut or "")
+		local left = image and 22 or 0
+		local badge = caption ~= "" and math.min(measure(tip, key, limit, caption) + 12, math.floor(limit * 0.45)) or 0
+		if window._tipRequest ~= request then return end
+		local right = badge > 0 and badge + 6 or 0
+		local tw, th = 0, 0
+		if heading ~= "" then tw, th = measure(tip, title, math.max(1, limit - left - right), heading) end
+		if window._tipRequest ~= request then return end
+		local bw, bh = 0, 0
+		if content ~= "" then bw, bh = measure(tip, body, limit, content, data.RichText == true) end
+		if window._tipRequest ~= request then return end
+		title.Text, body.Text, key.Text = heading, content, caption
+		body.RichText = data.RichText == true
+		key.Visible, title.Visible, body.Visible = caption ~= "", heading ~= "", content ~= ""
+		icon.Visible = not not image
+		if image then ctx.Icons.setIcon(icon, image) end
+		tween(icon, { ImageColor3 = color or Theme.Accent }, 0)
+		tween(title, { TextColor3 = color or Theme.Text }, 0)
+		local inner = math.min(limit, math.max(tw + left + right, bw) + 3)
+		local header = (title.Visible or icon.Visible or key.Visible) and math.max(18, th + 2) or 0
+		local y = header + ((body.Visible and header > 0) and 6 or 0)
+		local height = math.min(math.max(1, math.floor((screen.Y - 16) / scale)), 20 + y + math.ceil(bh * 1.15))
+		title.Position = UDim2.fromOffset(12 + left, 10)
+		title.Size = UDim2.fromOffset(math.max(1, inner - left - right), header)
+		key.Position = UDim2.fromOffset(12 + inner - badge, 10)
+		key.Size = UDim2.fromOffset(badge, 18)
+		body.Position = UDim2.fromOffset(12, 10 + y)
+		body.Size = UDim2.fromOffset(inner, math.max(0, height - 20 - y))
+		tip.Holder.Size = UDim2.fromOffset(inner + 48, height + 24)
+		request.scale, request.screen = scale, screen
+		request.size = Vector2.new(inner + 24, height) * scale
+	end
+
+	-- Scale around the edge facing the control, including after a placement flip.
+	local anchors = {
+		Right = Vector2.new(0, 0.5), Left = Vector2.new(1, 0.5),
+		Bottom = Vector2.new(0.5, 0), Top = Vector2.new(0.5, 1),
+	}
+	local opposite = { Right = "Left", Left = "Right", Top = "Bottom", Bottom = "Top" }
+	local function position(window, request)
+		local frame, screen, size = request.target.frame, request.screen, request.size
+		local origin = window.Gui.AbsolutePosition
+		local p, s = frame.AbsolutePosition - origin, frame.AbsoluteSize
+		local x, y = p.X + (s.X - size.X) / 2, p.Y + (s.Y - size.Y) / 2
+		local direction = request.placement
+		if direction == "Cursor" or request.touch then
+			local cursor = (request.start or UI.getMousePosition()) - origin
+			x = request.touch and cursor.X - size.X / 2 or cursor.X + 14
+			y = request.touch and cursor.Y - size.Y - 30 or cursor.Y + 20
+			if x + size.X > screen.X - 8 and not request.touch then x = cursor.X - size.X - 10 end
+			if y < 8 then y = cursor.Y + 24 elseif y + size.Y > screen.Y - 8 then y = cursor.Y - size.Y - 12 end
+			direction = y < cursor.Y and "Top" or "Bottom"
+		else
+			if not opposite[direction] then direction = "Right" end
+			local room = { Right = screen.X - p.X - s.X - size.X, Left = p.X - size.X,
+				Top = p.Y - size.Y, Bottom = screen.Y - p.Y - s.Y - size.Y }
+			local best = direction
+			for _, side in ipairs({ direction, opposite[direction], "Bottom", "Top", "Right", "Left" }) do
+				if room[side] > room[best] then best = side end
+				if room[side] >= 16 then best = side break end
+			end
+			direction = best
+			if best == "Right" then x = p.X + s.X + 8
+			elseif best == "Left" then x = p.X - size.X - 8
+			elseif best == "Top" then y = p.Y - size.Y - 8
+			else y = p.Y + s.Y + 8 end
+		end
+		local pad = 12 * request.scale
+		x = math.clamp(x, 8, math.max(8, screen.X - size.X - 8))
+		y = math.clamp(y, 8, math.max(8, screen.Y - size.Y - 8))
+		request.direction = direction
+		local anchor = anchors[direction]
+		window._tip.Holder.AnchorPoint = anchor
+		return UDim2.fromOffset(math.round(x - pad + (size.X + pad * 2) * anchor.X),
+			math.round(y - pad + (size.Y + pad * 2) * anchor.Y))
+	end
+
+	local function offset(direction, amount)
+		if direction == "Left" then return UDim2.fromOffset(amount, 0) end
+		if direction == "Right" then return UDim2.fromOffset(-amount, 0) end
+		return UDim2.fromOffset(0, direction == "Top" and amount or -amount)
+	end
+	-- Cancel both channels even for immediate changes: a direct property write
+	-- alone does not stop TweenService from writing the old goal next frame.
+	local function stop(tip)
+		tip.departure = nil
+		if tip.travel then tip.travel:Cancel() tip.travel = nil end
+		if tip.zoom then tip.zoom:Cancel() tip.zoom = nil end
+	end
+	local function transition(tip, destination, scale, alpha, duration, moving)
+		stop(tip)
+		local style = moving and Enum.EasingStyle.Quart or (alpha == 1 and Enum.EasingStyle.Quad or Enum.EasingStyle.Quint)
+		local direction = moving and Enum.EasingDirection.InOut or Enum.EasingDirection.Out
+		tip.travel = tween(tip.Holder, { Position = destination, GroupTransparency = alpha }, duration, style, direction)
+		tip.zoom = tween(tip.Scale, { Scale = scale }, duration, style, direction)
+	end
+
+	function Window:_hideTooltip(owner, immediate)
+		local request = self._tipRequest
+		if owner and (not request or request.target.owner ~= owner) then return end
+		self._tipRequest = nil
+		if request and request.scroll then request.scroll:Disconnect() end
+		local tip = self._tip
+		if not tip then return end
+		if tip.Shown then self._tipHiddenAt = os.clock() end
+		self._tipOwner = nil
+		tip.Shown = false
+		if immediate or UI.reducedMotion() or (request and request.mode == "focus") then
+			stop(tip)
+			tip.Holder.Visible = false
+			return
+		end
+		if not request or not request.scale or not tip.Holder.Visible then return end
+		-- Bridge the gap between MouseLeave and the next target's measured text.
+		-- A new transition invalidates this callback, even if it finishes in one frame.
+		tip.departure = request
+		local function depart()
+			if self._destroyed or tip.departure ~= request then return end
+			transition(tip, tip.Holder.Position + offset(request.direction, 3), request.scale * 0.97, 1, ctx.Motion.Fast)
+			local exit = tip.travel
+			UI.afterMotion(ctx.Motion.Fast, function()
+				if not self._destroyed and tip.travel == exit and not tip.Shown then tip.Holder.Visible = false end
+			end)
+		end
+		if request.mode == "hover" then task.delay(ctx.Motion.Fast / 2, depart) else depart() end
+	end
+
+	local function reveal(window, request, refresh)
+		local tip = window._tip
+		local holder = tip.Holder
+		local destination = position(window, request)
+		local animate = request.mode ~= "focus" and not UI.reducedMotion()
+		local delta = holder.Position - destination
+		-- Only bridge nearby targets on the same edge. Never sweep across the window.
+		local moving = animate and holder.Visible and tip.edge == request.direction
+			and math.abs(delta.X.Offset) <= 96 and math.abs(delta.Y.Offset) <= 96
+		local duration = animate and ctx.Motion.Quick or 0
+		if not moving then
+			if refresh then duration = 0 end
+			stop(tip)
+			holder.Position = destination + offset(request.direction, 5)
+			holder.GroupTransparency = 1
+			tip.Scale.Scale = request.scale * 0.96
+		end
+		tip.edge = request.direction
+		tip.Shown, holder.Visible = true, true
+		transition(tip, destination, request.scale, 0, duration, moving)
+		request.ready = true
+		request.entering = duration > 0
+		if request.entering then
+			UI.afterMotion(duration, function() request.entering = false end)
+		end
+	end
+
+	local function display(window, request, refresh)
+		local target = request.target
+		if window._tipRequest ~= request then return end
+		if reserved[request.touch] or not visible(window, target) then window:_hideTooltip(nil, true) return end
+		local owner, value = target.owner, request.spec
+		if type(value) == "function" then
+			local ok, result = pcall(value, owner)
+			if window._tipRequest ~= request then return end
+			if not ok then warn("[ORVYNT] Tooltip: " .. tostring(result)) end
+			value = ok and result
+		end
+		local data = type(value) == "table" and value or { Content = value }
+		local title, body = data.Title or data.Name, data.Text or data.Content or data.Desc
+		if not value or data.Enabled == false or ((not title or title == "") and (not body or body == "")) then
+			window:_hideTooltip(nil, true)
+			return
+		end
+		request.data = data
+		request.width = math.max(80, tonumber(option(window, data, "MaxWidth", 300)) or 300)
+		request.placement = option(window, data, "Placement", "Auto")
+		if option(window, data, "FollowCursor", false) then request.placement = "Cursor" end
+		window:_tooltipCard()
+		fit(window, request)
+		if window._tipRequest ~= request then return end
+		if not visible(window, target) then window:_hideTooltip(nil, true) return end
+		window._tipOwner = owner
+		if request.touch then owner._tipConsumed = request.touch end
+		reveal(window, request, refresh)
+	end
+
+	local function begin(window, target, mode, input, refresh)
+		local defaults = window._tooltipDefaults
+		if defaults == false or (type(defaults) == "table" and defaults.Enabled == false)
+			or not visible(window, target) then return end
+		local owner, spec = target.owner, target.value
+		if owner._premiumLocked then
+			spec = { Type = "Premium", Title = "Premium Feature", Content = ctx.Library._lockReason(owner) }
+		elseif (owner.Disabled or owner._dependDisabled) and owner._disabledTooltip ~= nil then
+			spec = owner._disabledTooltip
+		end
+		if not spec or not option(window, spec, "Enabled", true) then
+			Tips.cancel(window, target, true)
+			return
+		end
+		local old = window._tipRequest
+		if old and old.mode == "icon" and mode == "hover" then return end
+		if old and old.target ~= target and target.frame ~= old.target.frame
+			and old.target.frame:IsDescendantOf(target.frame) and mode == old.mode then return end
+		if refresh and old then
+			if old.scroll then old.scroll:Disconnect() end
+		else
+			window:_hideTooltip(nil, mode ~= "hover")
+		end
+		local request = { target = target, mode = mode, touch = input, spec = spec }
+		if input then request.start = Vector2.new(input.Position.X, input.Position.Y) end
+		if refresh and old then
+			request.direction, request.scale = old.direction, old.scale
+			request.start = old.start
+		end
+		window._tipRequest = request
+		local list = target.frame:FindFirstAncestorWhichIsA("ScrollingFrame")
+		if list then
+			request.scroll = list:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+				if window._tipRequest == request then window:_hideTooltip(nil, true) end
+			end)
+		end
+		local delay = 0
+		if not refresh and mode == "hover" then
+			delay = tonumber(option(window, spec, "Delay", 0.45)) or 0.45
+			if window._tip and window._tip.Holder.Visible then
+				delay = 0
+			elseif window._tipHiddenAt and os.clock() - window._tipHiddenAt < 0.35 then
+				delay = math.min(delay, 0.08)
+			end
+		elseif input and not refresh then
+			delay = tonumber(option(window, spec, "TouchDelay", 0.5)) or 0.5
+		end
+		task.delay(math.max(delay, 0), function() display(window, request, refresh) end)
+	end
+
+	function Tips.update(window)
+		local request = window._tipRequest
+		if not request then return end
+		local target = request.target
+		if not visible(window, target) then window:_hideTooltip(nil, true) return end
+		if not request.ready then return end
+		if request.touch and reserved[request.touch] then window:_hideTooltip(nil, true) return end
+		if request.screen ~= window.Gui.AbsoluteSize or request.scale ~= math.max(window.Scale.Scale, 0.75) then
+			request.ready = false
+			request.lastPosition = nil
+			task.defer(function()
+				if window._tipRequest ~= request then return end
+				fit(window, request)
+				if window._tipRequest ~= request then return end
+				request.entering = false
+				transition(window._tip, position(window, request), request.scale, 0, 0)
+				request.ready = true
+			end)
+		elseif not request.entering then
+			if request.placement ~= "Cursor" and request.lastPosition == target.frame.AbsolutePosition
+				and request.lastSize == target.frame.AbsoluteSize and request.lastOrigin == window.Gui.AbsolutePosition then return end
+			request.lastPosition, request.lastSize = target.frame.AbsolutePosition, target.frame.AbsoluteSize
+			request.lastOrigin = window.Gui.AbsolutePosition
+			local dest = position(window, request)
+			if window._tip.Holder.Position ~= dest then window._tip.Holder.Position = dest end
+		end
+	end
+
+	function Tips.input(window, phase, input)
+		local request = window._tipRequest
+		local kind = input.UserInputType
+		if phase == "Began" then
+			if request.touch == input then return end
+			if kind == Enum.UserInputType.Keyboard or kind == Enum.UserInputType.MouseButton1
+				or kind == Enum.UserInputType.MouseButton2 or kind == Enum.UserInputType.Touch then
+				window:_hideTooltip(nil, true)
+			end
+		elseif phase == "Changed" then
+			if kind == Enum.UserInputType.MouseWheel or (input == request.touch
+				and (Vector2.new(input.Position.X, input.Position.Y) - request.start).Magnitude > 10) then
+				window:_hideTooltip(nil, true)
+			end
+		elseif phase == "Ended" and input == request.touch then window:_hideTooltip() end
+	end
+
+	-- Suppress only the release belonging to a successful long press.
+	function Tips.consumed(owner)
+		return owner and owner._tipConsumed ~= nil
+	end
+	function Tips.cancel(window, target, immediate)
+		if target and window._tipRequest and window._tipRequest.target == target then
+			window:_hideTooltip(nil, immediate)
+		end
+	end
+
+	local function iconMode(window, target)
+		return option(window, target.value, "TouchMode", "LongPress") == "Icon"
+	end
+	local function updateIcon(window, target)
+		local frame = target.frame
+		local enabled = target.value and iconMode(window, target)
+			and option(window, target.value, "Enabled", true)
+		if not enabled then
+			if target.icon then target.icon:Destroy() target.icon = nil end
+			if target.padding then target.padding:Destroy() target.padding = nil end
+			return
+		end
+		if target.icon then return end
+		-- Put the touch target in the title area, away from the value editor.
+		local host = target.owner._title
+		if not host or not host:IsDescendantOf(frame) then
+			host = frame:FindFirstChildOfClass("TextLabel") or frame
+		end
+		local side = UI.isTouch and 40 or 32
+		local button = create("ImageButton", {
+			Name = "TooltipInfo", Size = UDim2.fromOffset(side, side), AutoButtonColor = false,
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+			BackgroundTransparency = 1, ZIndex = 12, Parent = host,
+		})
+		if host:IsA("TextLabel") and not host:FindFirstChildOfClass("UIPadding") then
+			target.padding = UI.addPadding(host, 0, side)
+			button.Position = UDim2.new(1, side, 0.5, 0)
+		end
+		local image = create("ImageLabel", {
+			BackgroundTransparency = 1, Size = UDim2.fromOffset(16, 16),
+			Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5),
+			ImageColor3 = Theme.Muted, Parent = button,
+		})
+		ctx.Icons.setIcon(image, "info")
+		button.Activated:Connect(function() begin(window, target, "icon") end)
+		target.icon = button
+	end
+
+	function Tips.focus(window, target)
+		if target then begin(window, target, "focus") end
+	end
+
+	function Tips.bind(window, owner, frame, value, popup, force)
+		if not window or not frame or (not value and not force) or window._tooltipDefaults == false
+			or not option(window, nil, "Enabled", true) then return end
+		local target = { owner = owner, frame = frame, value = value, popup = popup }
+		local function leave(mode)
+			local current = window._tipRequest
+			if current and current.mode == mode then Tips.cancel(window, target) end
+		end
+		frame.MouseEnter:Connect(function()
+			if not UI.lastInputIsTouch() then begin(window, target, "hover") end
+		end)
+		frame.MouseLeave:Connect(function() leave("hover") end)
+		frame.InputBegan:Connect(function(input)
+			owner._tipConsumed = nil
+			if input.UserInputType ~= Enum.UserInputType.Touch or iconMode(window, target) then return end
+			if reserved[input] then return end
+			begin(window, target, "touch", input)
+		end)
+		frame.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch then
+				if window._tipRequest and window._tipRequest.touch == input then Tips.cancel(window, target) end
+				task.delay(0.25, function()
+					if owner._tipConsumed == input then owner._tipConsumed = nil end
+				end)
+			end
+		end)
+		local function focus() Tips.focus(window, target) end
+		local function blur() leave("focus") end
+		frame.SelectionGained:Connect(focus)
+		frame.SelectionLost:Connect(blur)
+		if not frame:IsA("GuiButton") and not popup and owner._type ~= "Table" then
+			for _, node in ipairs(frame:GetDescendants()) do
+				if node:IsA("TextBox") then
+					node.Focused:Connect(focus)
+					node.FocusLost:Connect(blur)
+				elseif node:IsA("GuiButton") then
+					node.SelectionGained:Connect(focus)
+					node.SelectionLost:Connect(blur)
+				end
+			end
+		end
+		frame.Destroying:Connect(function() Tips.cancel(window, target, true) end)
+		updateIcon(window, target)
+		return target
+	end
+
+	function Window:_attachTooltip(owner, frame)
+		if not owner._tipTarget then
+			owner._tipTarget = Tips.bind(self, owner, frame, owner._tooltip, false, true)
+		end
+	end
+	function Window:_showTooltip(owner, touch)
+		if not owner._tipTarget then return end
+		begin(self, owner._tipTarget, touch and "touch" or "hover")
+	end
+	function Tips.control(window, owner, frame, options)
+		owner._disabledTooltip = options.DisabledTooltip
+		function owner:GetTooltip()
+			return self._tooltip
+		end
+		function owner:RefreshTooltip()
+			if not window or self._destroyed then return end
+			local request = window._tipRequest
+			if request and request.target == self._tipTarget then
+				begin(window, request.target, request.mode, request.touch, window._tipOwner == self)
+			end
+		end
+		function owner:SetTooltip(value)
+			if self._destroyed then return end
+			self._tooltip = value
+			if not window or not frame then return end
+			if value or self._disabledTooltip then window:_attachTooltip(self, frame) end
+			local target = self._tipTarget
+			if not target then return end
+			target.value = value
+			updateIcon(window, target)
+			if not value then
+				Tips.cancel(window, target, true)
+			elseif window._tipRequest and window._tipRequest.target == target then
+				local request = window._tipRequest
+				begin(window, target, request.mode, request.touch, window._tipOwner == owner)
+			end
+		end
+		if options.Tooltip or options.DisabledTooltip then owner:SetTooltip(options.Tooltip) end
+	end
 end
 	end)()
 	-- src/window/search_home.lua
@@ -25631,6 +25954,7 @@ local MODULE_ORDER = {
 	"window/core",
 	"config/storage",
 	"window/chrome",
+	"window/tooltip",
 	"window/search_home",
 	"window/dialogs_notify",
 	"window/keysystem",
