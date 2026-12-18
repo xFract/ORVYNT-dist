@@ -2925,18 +2925,19 @@ return function(ctx)
 		return table.concat(G)
 	end
 	pcall(function()
-		if type(writefile) ~= "function" or typeof(getcustomasset) ~= "function" then
+		if typeof(getcustomasset) ~= "function" then
 			return
 		end
 		local D = "ORVYNTAssets"
-		if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(D) then
-			makefolder(D)
-		end
 		local E = D .. "/ORVYNTLogo_v" .. LOGO_ASSET_VERSION .. ".png"
-		local F = decodeLogoBase64(logoPngBase64)
-		local G = type(isfile) == "function" and type(readfile) == "function" and isfile(E) and readfile(E) == F
-		if not G then
-			writefile(E, F)
+		if type(isfile) ~= "function" or not isfile(E) then
+			if type(writefile) ~= "function" then
+				return
+			end
+			if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(D) then
+				makefolder(D)
+			end
+			writefile(E, decodeLogoBase64(logoPngBase64))
 		end
 		local H = getcustomasset(E)
 		if type(H) == "string" and H ~= "" then
@@ -15319,6 +15320,7 @@ return function(ctx)
 		end
 		a7._introDone = false
 		table.insert(Library.Windows, a7)
+		ctx.syncTrustedHeartbeat()
 		if options.Home ~= false then
 			a7:_buildHome(type(options.Home) == "table" and options.Home or {})
 		end
@@ -16467,6 +16469,7 @@ return function(ctx)
 		for cc, cd in ipairs(Library.Windows) do
 			if cd == self then
 				table.remove(Library.Windows, cc)
+				ctx.syncTrustedHeartbeat()
 				break
 			end
 		end
@@ -25835,34 +25838,54 @@ return function(ctx)
 
 	local getIdentity = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
 	local setIdentity = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
-	local savedIdentity = nil
-	if getIdentity then
-		local ok, cg = pcall(getIdentity)
-		if ok and type(cg) == "number" then
-			savedIdentity = cg
+	local function readIdentity()
+		if type(getIdentity) == "function" then
+			local ok, value = pcall(getIdentity)
+			if ok and type(value) == "number" then
+				return value
+			end
 		end
+		return nil
 	end
+	local savedIdentity = readIdentity()
 	local function guiIsProtected()
 		local cg = Library.Windows[#Library.Windows]
 		local ch = cg and cg.Gui
 		if typeof(ch) ~= "Instance" then
 			return false
 		end
-		return not pcall(function()
+		local ok, err = pcall(function()
 			return ch.Name
 		end)
+		if ok or type(err) ~= "string" then
+			return false
+		end
+		local message = string.lower(err)
+		return message:find("cannot access", 1, true) ~= nil
+			or message:find("lacking capability", 1, true) ~= nil
+			or message:find("permission", 1, true) ~= nil
 	end
 	local trustedQueue = {}
-	RunService.Heartbeat:Connect(function()
+	local heartbeat
+	local function drainQueue()
 		if #trustedQueue == 0 then
 			return
 		end
 		local ch = trustedQueue
 		trustedQueue = {}
+		ctx.syncTrustedHeartbeat()
 		for _, cj in ipairs(ch) do
 			cj()
 		end
-	end)
+	end
+	function ctx.syncTrustedHeartbeat()
+		if #Library.Windows > 0 then
+			heartbeat = heartbeat or RunService.Heartbeat:Connect(drainQueue)
+		elseif heartbeat and #trustedQueue == 0 then
+			heartbeat:Disconnect()
+			heartbeat = nil
+		end
+	end
 	local function callTrusted(ci, ...)
 		local cj = table.pack(...)
 		local ck = nil
@@ -25887,17 +25910,36 @@ return function(ctx)
 	end
 	local wrappedTables = setmetatable({}, { __mode = "k" })
 	local wrapResults
-	local function wrapMethod(cl)
+	local function invokeIfAccessible(method, ...)
+		if guiIsProtected() then
+			return false
+		end
+		return true, method(...)
+	end
+	local function wrapMethod(method)
 		return function(...)
-			if guiIsProtected() then
-				if setIdentity then
-					pcall(setIdentity, savedIdentity or 8)
+			if not guiIsProtected() then
+				return wrapResults(method(...))
+			end
+			local original = savedIdentity and type(setIdentity) == "function" and readIdentity()
+			if original and original ~= savedIdentity then
+				local changed = pcall(setIdentity, savedIdentity)
+				local result
+				if changed then
+					result = table.pack(pcall(invokeIfAccessible, method, ...))
 				end
-				if guiIsProtected() then
-					return wrapResults(callTrusted(cl, ...))
+				local restored, err = pcall(setIdentity, original)
+				if not restored then
+					error(err, 0)
+				end
+				if result and not result[1] then
+					error(result[2], 0)
+				end
+				if result and result[2] then
+					return wrapResults(table.unpack(result, 3, result.n))
 				end
 			end
-			return wrapResults(cl(...))
+			return wrapResults(callTrusted(method, ...))
 		end
 	end
 	function wrapResults(...)
