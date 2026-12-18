@@ -17822,6 +17822,13 @@ return function(ctx)
 		return a8, bd
 	end
 	function Window:_enableDrag()
+		local dragTouch
+		local function pointer(input)
+			if input then
+				return Vector2.new(input.Position.X, input.Position.Y)
+			end
+			return getMousePosition()
+		end
 		local a5, a6 = false, false
 		local a7, a8 = Vector2.zero, Vector2.zero
 		local a9 = nil
@@ -17848,13 +17855,18 @@ return function(ctx)
 		table.insert(
 			self._connections,
 			UserInputService.InputBegan:Connect(function(be)
-				if not isPressInput(be) then
+				if a5 or not isPressInput(be) then
 					return
 				end
 				if not self.Open or not self.Root.Visible then
 					return
 				end
-				local bf = getMousePosition()
+				local touch = be.UserInputType == Enum.UserInputType.Touch and be or nil
+				local bf = pointer(touch)
+				-- Keep swipes below the title row available for scrolling.
+				if touch and bf.Y >= self.Body.AbsolutePosition.Y + 58 * self.Scale.Scale then
+					return
+				end
 				if self._resizeActive or (self._grip and pointInFrame(bf, self._grip)) then
 					return
 				end
@@ -17865,6 +17877,7 @@ return function(ctx)
 					self._clampTween:Cancel()
 					self._clampTween = nil
 				end
+				dragTouch = touch
 				a5, a6 = true, false
 				a8 = bf
 				a7 = bf - bc()
@@ -17876,12 +17889,13 @@ return function(ctx)
 				if not a5 then
 					return
 				end
-				if isPressInput(be) then
+				if be == dragTouch or (not dragTouch and be.UserInputType == Enum.UserInputType.MouseButton1) then
 					a5 = false
+					dragTouch = nil
 					a9 = nil
 					if ba then
 						bd()
-					else
+					elseif a6 or be.UserInputType == Enum.UserInputType.MouseButton1 then
 						self:_clampToScreen()
 					end
 				end
@@ -17891,19 +17905,20 @@ return function(ctx)
 			if not a5 then
 				return
 			end
-			local bf = getMousePosition()
-			if not a6 and (bf - a8).Magnitude > 3 then
+			if not self.Open or not self.Root.Visible then
+				a5 = false
+				dragTouch = nil
+				bd()
+				return
+			end
+			local bf = pointer(dragTouch)
+			if not a6 and (bf - a8).Magnitude > (dragTouch and 12 or 3) then
 				a6 = true
 				if self.DragSkeleton then
 					ba, bb = createDragPreview(self)
 				end
 			end
 			if not a6 then
-				return
-			end
-			if ba and (not self.Open or not self.Root.Visible) then
-				a5 = false
-				bd()
 				return
 			end
 			a9 = bf - a7
