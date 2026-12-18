@@ -6758,20 +6758,6 @@ return function(ctx)
 			bB.CanvasPosition = Vector2.new(0, math.clamp(offset, 0, math.max(0, bB.CanvasSize.Y.Offset - height)) * scale)
 			bT()
 		end
-		local function focusSearch()
-			if not bV or isTouch or lastInputIsTouch() then
-				return
-			end
-			local generation = b2
-			task.defer(function()
-				if generation ~= b2 or not bD.Open or blocked() or not bV or not bw.Parent then
-					return
-				end
-				if not bw:IsFocused() and not UserInputService:GetFocusedTextBox() then
-					bw:CaptureFocus()
-				end
-			end)
-		end
 		local handleKey
 		local function b6(b7, immediate)
 			if b7 == bD.Open or (b7 and blocked()) then
@@ -6821,7 +6807,6 @@ return function(ctx)
 				if not b1 then
 					b1 = a2:_listen("Render", b0)
 				end
-				focusSearch()
 			else
 				if a2._closePopup == bD._close then
 					a2._closePopup = nil
@@ -6863,9 +6848,6 @@ return function(ctx)
 			b6(false, immediate)
 		end
 		local function b7()
-			if aV then
-				focusSearch()
-			end
 			bS(true)
 			if not bD._premiumLocked then
 				safeCall(options.Callback, bP())
@@ -7259,7 +7241,6 @@ return function(ctx)
 			if lastSubmit and lastSubmit.generation == b2 and lastSubmit.fromSearch ~= fromSearch
 				and (lastSubmit.input == input or not input or not lastSubmit.input) then
 				lastSubmit = nil
-				focusSearch()
 				return
 			end
 			local current = { input = input, fromSearch = fromSearch, generation = b2 }
@@ -7269,9 +7250,6 @@ return function(ctx)
 					lastSubmit = nil
 				end
 			end)
-			if cursor == 0 then
-				focusSearch()
-			end
 			choose(cursor)
 		end
 		bw.FocusLost:Connect(function(entered, input)
@@ -12524,12 +12502,19 @@ return function(ctx)
 				b0.CanvasPosition = Vector2.new(0, ce)
 			end
 		end
-		local function ca(cb)
-			if cb.Value.Visible then
-				cb.Text.Size = UDim2.new(1, -(math.ceil(cb.Value.AbsoluteSize.X / bX.Scale.Scale) + 12), 0, 24)
-			else
-				cb.Text.Size = UDim2.new(1, 0, 0, 24)
-			end
+		local function layoutRow(row)
+			local scale = math.max(bX.Scale.Scale, 0.05)
+			local width = row.Frame.AbsoluteSize.X / scale
+			local hasName = row.Text.Text ~= ""
+			local valueWidth = math.ceil(row.Measure.TextBounds.X / scale) + 2
+			local inline = hasName and row.Value.Visible and valueWidth + 12 <= width * 0.6
+			row.Text.Visible = hasName or not row.Value.Visible
+			row.Text.Size = UDim2.new(1, inline and -(valueWidth + 12) or 0, 0, 24)
+			row.Value.Size = inline and UDim2.fromOffset(valueWidth, 24) or UDim2.new(1, 0, 0, 24)
+			local stacked = hasName and row.Value.Visible and not inline
+			local top = stacked and math.ceil(row.Text.AbsoluteSize.Y / scale) or 0
+			row.Value.Position = UDim2.new(1, 0, 0, top)
+			row.Value.TextXAlignment = inline and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left
 		end
 		local function cb(cc)
 			local cd = create(
@@ -12560,8 +12545,9 @@ return function(ctx)
 				Value = createLabel({
 					AnchorPoint = Vector2.new(1, 0),
 					Position = UDim2.new(1, 0, 0, 0),
-					Size = UDim2.new(0, 0, 0, 24),
-					AutomaticSize = Enum.AutomaticSize.X,
+					Size = UDim2.new(1, 0, 0, 24),
+					AutomaticSize = Enum.AutomaticSize.Y,
+					TextWrapped = true,
 					Text = "",
 					TextSize = Type.Caption,
 					FontFace = Fonts.Medium,
@@ -12572,12 +12558,29 @@ return function(ctx)
 					Visible = false,
 					Parent = cd,
 				}),
+				-- Measure unwrapped text so a wider window can restore the inline layout.
+				Measure = createLabel({
+					Size = UDim2.fromOffset(0, 24),
+					AutomaticSize = Enum.AutomaticSize.X,
+					Text = "",
+					TextSize = Type.Caption,
+					FontFace = Fonts.Medium,
+					RichText = true,
+					TextTruncate = Enum.TextTruncate.None,
+					Visible = false,
+					Parent = cd,
+				}),
 			}
+			local function refresh()
+				layoutRow(ce)
+			end
 			ce.Connections = {
-				cd:GetPropertyChangedSignal("AbsoluteSize"):Connect(b9),
-				ce.Value:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-					ca(ce)
+				cd:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+					refresh()
+					b9()
 				end),
+				ce.Text:GetPropertyChangedSignal("AbsoluteSize"):Connect(refresh),
+				ce.Measure:GetPropertyChangedSignal("TextBounds"):Connect(refresh),
 			}
 			return ce
 		end
@@ -12606,6 +12609,7 @@ return function(ctx)
 			local ci = cg.Tone and Library._color(cg.Tone) or nil
 			if cg.Value then
 				cf.Value.Text = Library._rich(cg.Value)
+				cf.Measure.Text = cf.Value.Text
 				cf.Value.Visible = true
 				tween(cf.Value, { TextColor3 = ci or Theme.Text }, Motion.Instant)
 				tween(cf.Text, { TextColor3 = Theme.Muted }, Motion.Instant)
@@ -12613,7 +12617,7 @@ return function(ctx)
 				cf.Value.Visible = false
 				tween(cf.Text, { TextColor3 = ci or Theme.Muted }, Motion.Instant)
 			end
-			ca(cf)
+			layoutRow(cf)
 		end
 		local function cf(cg)
 			for _, ci in ipairs(cg.Connections) do
