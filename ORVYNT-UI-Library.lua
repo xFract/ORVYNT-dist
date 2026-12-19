@@ -22774,9 +22774,29 @@ return function(ctx)
 	local KeySystem = {}
 	KeySystem.__index = KeySystem
 	ctx.KeySystem = KeySystem
+	local function keySystemRegistry()
+		local ok, env = pcall(function()
+			return getgenv and getgenv()
+		end)
+		if not ok or type(env) ~= "table" then
+			return nil
+		end
+		if type(env.__ORVYNTKeySystems) ~= "table" then
+			env.__ORVYNTKeySystems = {}
+		end
+		return env.__ORVYNTKeySystems
+	end
 
 	function Library:KeySystem(options)
 		options = options or {}
+		local registry = keySystemRegistry()
+		local registryKey = tostring(options.Folder or "ORVYNT") .. ":" .. tostring(options.Title or "Key System")
+		if registry then
+			local previous = registry[registryKey]
+			if type(previous) == "table" and type(previous.Destroy) == "function" then
+				pcall(previous.Destroy, previous)
+			end
+		end
 		local self = setmetatable({
 			Title = options.Title or "Key System",
 			Subtitle = options.Subtitle or options.Content or "Enter your key to continue.",
@@ -22812,7 +22832,12 @@ return function(ctx)
 			_prompting = false,
 			_busy = false,
 			_destroyed = false,
+			_registry = registry,
+			_registryKey = registryKey,
 		}, KeySystem)
+		if registry then
+			registry[registryKey] = self
+		end
 		-- Configuring a service is the signal that validation should happen; callers who
 		-- want a plain gate leave Service nil and get the accept-any-key path.
 		if self.Validate == nil then
@@ -24037,6 +24062,9 @@ return function(ctx)
 			return
 		end
 		self._destroyed = true
+		if self._registry and self._registry[self._registryKey] == self then
+			self._registry[self._registryKey] = nil
+		end
 		for _, connection in ipairs(self._dragConnections or {}) do
 			pcall(function()
 				connection:Disconnect()
