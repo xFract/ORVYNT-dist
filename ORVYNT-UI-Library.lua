@@ -1825,7 +1825,7 @@ return function(ctx)
 	local Stats = game:GetService("Stats")
 	local LocalPlayer = Players.LocalPlayer
 	local Library = {}
-	Library.Version = "1.8.0"
+	Library.Version = "1.9.0"
 	Library.Flags = {}
 	Library.Windows = {}
 	Library.PremiumControls = {}
@@ -17271,6 +17271,95 @@ return function(ctx)
 		end
 		return nil
 	end
+	local autoExecuteStatePath = "ORVYNTUI/autoexecute.txt"
+	local function readSharedAutoExecute()
+		local value = readTextFile(autoExecuteStatePath)
+		if value == nil then
+			return nil
+		end
+		value = value:match("^%s*(.-)%s*$"):lower()
+		if value == "0" or value == "false" or value == "off" then
+			return false
+		end
+		return true
+	end
+	local function writeSharedAutoExecute(enabled)
+		if not hasFileApi() then
+			return false, "file API unavailable"
+		end
+		return pcall(function()
+			ensureFolder("ORVYNTUI")
+			writefile(autoExecuteStatePath, enabled and "1" or "0")
+			assert(isfile(autoExecuteStatePath) and readfile(autoExecuteStatePath):match("^%s*(.-)%s*$") == (enabled and "1" or "0"), "could not verify " .. autoExecuteStatePath)
+		end)
+	end
+	local function autoExecuteControl()
+		local ok, env = pcall(function()
+			return getgenv()
+		end)
+		if ok and type(env) == "table" and type(env.__ORVYNTAutoExecute) == "table" then
+			return env.__ORVYNTAutoExecute
+		end
+		return nil
+	end
+	local function queueAutoExecuteLoader()
+		local env = nil
+		pcall(function()
+			env = getgenv()
+		end)
+		local directQueue, directQueueOn, directSyn, directFluxus
+		pcall(function()
+			directQueue = queue_on_teleport
+			directQueueOn = queueonteleport
+			directSyn = syn
+			directFluxus = fluxus
+		end)
+		local candidates = {
+			directQueue,
+			directQueueOn,
+			type(env) == "table" and env.queue_on_teleport,
+			type(env) == "table" and env.queueonteleport,
+		}
+		for _, pair in ipairs({ { directSyn, "syn" }, { directFluxus, "fluxus" } }) do
+			local container = pair[1] or (type(env) == "table" and env[pair[2]])
+			if type(container) == "table" then
+				table.insert(candidates, container.queue_on_teleport)
+				table.insert(candidates, container.queueonteleport)
+			end
+		end
+		local code = 'loadstring(game:HttpGet("https://jnkie.com/loaders/orvynt"))()'
+		for _, fn in ipairs(candidates) do
+			if type(fn) == "function" and pcall(fn, code) then
+				return true
+			end
+		end
+		return false
+	end
+	local control = autoExecuteControl()
+	if not control then
+		local controlEnv
+		pcall(function()
+			controlEnv = getgenv()
+		end)
+		if type(controlEnv) == "table" then
+			control = { Enabled = readSharedAutoExecute() ~= false }
+			controlEnv.__ORVYNTAutoExecute = control
+		end
+	end
+	if control then
+		if control.SkipLibraryRegister then
+			control.SkipLibraryRegister = nil
+		elseif control.Enabled ~= false then
+			queueAutoExecuteLoader()
+		end
+		function control.SetEnabled(enabled)
+			control.Enabled = enabled == true
+			if control.Enabled then
+				return queueAutoExecuteLoader()
+			end
+			return true
+		end
+	end
 	local function deleteFile(bt)
 		if hasFileApi() and type(delfile) == "function" and isfile(bt) then
 			pcall(delfile, bt)
@@ -17364,7 +17453,13 @@ return function(ctx)
 		return self:_writeConfigSettings({ MinimizeOnStart = bv == true })
 	end
 	function Window:GetAutoExecute()
-		return self:_readConfigSettings().AutoExecute == true
+		local saved = self:_readConfigSettings().AutoExecute
+		if type(saved) == "boolean" then
+			pcall(writeSharedAutoExecute, saved)
+			return saved
+		end
+		local shared = readSharedAutoExecute()
+		return shared == nil and true or shared
 	end
 	function Window:SetAutoExecute(enabled)
 		local previous = self:GetAutoExecute()
@@ -17377,17 +17472,30 @@ return function(ctx)
 			if not restored then
 				return false, tostring(err) .. " (settings rollback failed: " .. tostring(reason) .. ")"
 			end
+			return false, err
+		end
+		local control = autoExecuteControl()
+		if control and type(control.SetEnabled) == "function" then
+			pcall(control.SetEnabled, enabled)
 		end
 		return ok, err
 	end
 	function Window:_syncAutoExecuteFile(enabled)
-		if not hasFileApi() then return false, "file API unavailable" end
+		if not hasFileApi() then
+			-- Loader-owned queue registration still works on executors that expose the
+			-- teleport API without exposing a filesystem. The optional autoexec file is
+			-- not required in that case.
+			if autoExecuteControl() then
+				return true
+			end
+			return false, "file API unavailable"
+		end
 		if enabled == nil then enabled = self:GetAutoExecute() end
 		local path = "autoexec/ORVYNT.lua"
 		return pcall(function()
 			if enabled then
 				ensureFolder("autoexec")
-				local loader = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/xFract/ORVYNT-dist/main/Loader.lua"))()\n'
+				local loader = 'loadstring(game:HttpGet("https://jnkie.com/loaders/orvynt"))()\n'
 				writefile(path, loader)
 				assert(isfile(path) and readfile(path):gsub("\r\n", "\n") == loader, "could not verify " .. path)
 			elseif isfile(path) then
@@ -17395,6 +17503,8 @@ return function(ctx)
 				delfile(path)
 				assert(not isfile(path), "could not remove " .. path)
 			end
+			local stateOk, stateReason = writeSharedAutoExecute(enabled)
+			assert(stateOk, stateReason)
 		end)
 	end
 	function Window:LoadAutoload(bv)
@@ -19338,6 +19448,7 @@ return function(ctx)
 	local Window = ctx.Window
 	-- Reserve enough logical space for the normal 0.85 desktop fit scale.
 	local actionHitSize = isTouch and 48 or 38
+	local chipRowHeight = isTouch and actionHitSize or 24
 
 	Window._searchIcons = {
 		Tab = "app-window",
@@ -20314,7 +20425,7 @@ return function(ctx)
 	end
 	function Window:_homeChip(bZ, b_, b0, b1, b2, interactive)
 		local properties = {
-			Size = UDim2.fromOffset(interactive and actionHitSize or 0, interactive and actionHitSize or 24),
+			Size = interactive and UDim2.new(0, 0, 1, 0) or UDim2.fromOffset(0, 24),
 			AutomaticSize = Enum.AutomaticSize.X,
 			BackgroundColor3 = Theme.Surface3,
 			BackgroundTransparency = 0.2,
@@ -20460,7 +20571,7 @@ return function(ctx)
 		self:_trackName(b6, "User")
 		local b7 = create("Frame", {
 			Position = UDim2.fromOffset(22, 100),
-			Size = UDim2.new(1, -44, 0, actionHitSize),
+			Size = UDim2.new(1, -44, 0, chipRowHeight),
 			BackgroundTransparency = 1,
 			Parent = b1,
 		})
@@ -20493,7 +20604,7 @@ return function(ctx)
 		self:_homeToggleChip(b7, 4, "user-x", "Avatar", self._hideAvatar, function(cb)
 			self:SetHideAvatar(cb)
 		end)
-		self:_homeToggleChip(b7, 5, "play", "AutoExecute", self:GetAutoExecute(), function(cb)
+		self:_homeToggleChip(b7, 5, "play", "Auto Execute", self:GetAutoExecute(), function(cb)
 			return self:SetAutoExecute(cb)
 		end)
 		if self:GetAutoExecute() then
@@ -20508,7 +20619,7 @@ return function(ctx)
 		end
 		local function fitChips()
 			local scale = math.max(self.Scale.Scale, 0.05)
-			local height = math.max(actionHitSize, chipsLayout.AbsoluteContentSize.Y / scale)
+			local height = math.max(chipRowHeight, chipsLayout.AbsoluteContentSize.Y / scale)
 			b7.Size = UDim2.new(1, -44, 0, height)
 			b1.Size = UDim2.new(1, 0, 0, 116 + height)
 		end
