@@ -17327,7 +17327,7 @@ return function(ctx)
 				table.insert(candidates, container.queueonteleport)
 			end
 		end
-		local code = 'loadstring(game:HttpGet("https://jnkie.com/loaders/orvynt"))()'
+		local code = 'local e=getgenv and getgenv();local k=tostring(game.JobId)..":"..tostring(game.PlaceId);if type(e)~="table" or e.__ORVYNTQueuedLoaderJob~=k then if type(e)=="table" then e.__ORVYNTQueuedLoaderJob=k end;loadstring(game:HttpGet("https://jnkie.com/loaders/orvynt"))() end'
 		for _, fn in ipairs(candidates) do
 			if type(fn) == "function" and pcall(fn, code) then
 				return true
