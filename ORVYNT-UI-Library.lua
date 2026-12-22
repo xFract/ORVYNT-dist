@@ -25831,7 +25831,9 @@ return function(ctx)
 		tween(cj, { Transparency = 0 }, Motion.Fast, Enum.EasingStyle.Quad)
 		tween(self.Scale, { Scale = (self._fitScale or 1) * 0.985 }, Motion.Fast, Enum.EasingStyle.Quad)
 		tween(self.Shadow, { ImageTransparency = 1 }, Motion.Base)
-		cd.Visible = true
+		-- Touch users already have the square toggle button. Keep the compact
+		-- island hidden so it does not compete with the game's mobile controls.
+		cd.Visible = not isTouch
 		cd.GroupTransparency = 1
 		ctx.UI.afterMotion(0.11, function()
 			if self._minimizeGeneration ~= cc or self._destroyed then
