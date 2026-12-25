@@ -18174,7 +18174,12 @@ return function(ctx)
 		return a7
 	end
 	local function popIn(a7, a8, a9)
-		if ctx.UI.reducedMotion() then return end
+		if ctx.UI.reducedMotion() then
+			if a9 or a7.Visible then
+				a7.Visible = true
+			end
+			return
+		end
 		if not a7.Visible and not a9 then
 			return
 		end
